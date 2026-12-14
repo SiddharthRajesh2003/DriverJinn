@@ -40,6 +40,8 @@ class SchurComplementAugmentation:
         self.preserve_features = preserve_features
         self.random_seed = random_seed
         self.elimination_strategy = elimination_strategy.lower()
+        if random_seed is not None:
+            np.random.seed(random_seed)                             # Once per build: views differ (successive draws) but pickles are reproducible
         
         logger.info(f'Initialized SchurComplementAugmentation with elimination_ratio={elimination_ratio}, strategy={elimination_strategy}')
         
@@ -109,8 +111,9 @@ class SchurComplementAugmentation:
         
         node_id_to_name_original = self.create_node_name_mapping(G, node_names, self.elimination_strategy)
         
-        if edge_weights is None:
-            edge_weights = {(u, v): G_aug[u][v].get('weight', 1.0) for u, v in G_aug.edges()}
+        if edge_weights is not None:                                # Working weights live on G_aug so fill-in edges keep their computed weight
+            for u, v in G_aug.edges():
+                G_aug[u][v]['weight'] = edge_weights.get((u, v), edge_weights.get((v, u), 1.0))
             
         degree_pq = self.create_degree_priority_queue(G_aug)
         
@@ -130,12 +133,10 @@ class SchurComplementAugmentation:
             if len(neighbours) == 0:
                 continue
             
-            sorted_neighbours = self.sort_neighbours_compressed(
-                G_aug, v_i, neighbours, edge_weights
-            )
+            sorted_neighbours = self.sort_neighbours_compressed(G_aug, v_i, neighbours)
             
             clique_edges, clique_weights = self.build_probabilistic_clique(
-                G_aug, v_i, sorted_neighbours, edge_weights, degree_pq
+                G_aug, v_i, sorted_neighbours
             )
             
             clique_sizes.append(len(clique_edges))
@@ -268,9 +269,10 @@ class SchurComplementAugmentation:
         
         node_id_to_name_original = self.create_node_name_mapping(G, node_names, self.elimination_strategy)
         
-        if edge_weights is None:
-            edge_weights = {(u, v): G_aug[u][v].get('weight', 1.0) for u, v in G_aug.edges()}
-        
+        if edge_weights is not None:                                # Working weights live on G_aug so fill-in edges keep their computed weight
+            for u, v in G_aug.edges():
+                G_aug[u][v]['weight'] = edge_weights.get((u, v), edge_weights.get((v, u), 1.0))
+            
         nodes = list(G_aug.nodes())
         np.random.shuffle(nodes)
         
@@ -289,12 +291,10 @@ class SchurComplementAugmentation:
             if len(neighbours) == 0:
                 continue
             
-            sorted_neighbours = self.sort_neighbours_compressed(
-                G_aug, v_i, neighbours, edge_weights
-            )
+            sorted_neighbours = self.sort_neighbours_compressed(G_aug, v_i, neighbours)
             
             clique_edges, clique_weights = self.build_probabilistic_clique(
-                G_aug, v_i, sorted_neighbours, edge_weights, None
+                G_aug, v_i, sorted_neighbours
             )
             
             clique_sizes.append(len(clique_edges))
@@ -412,8 +412,9 @@ class SchurComplementAugmentation:
         
         node_id_to_name_original = self.create_node_name_mapping(G, node_names, self.elimination_strategy)
         
-        if edge_weights is None:
-            edge_weights = {(u, v): G_aug[u][v].get('weight', 1.0) for u, v in G_aug.edges()}
+        if edge_weights is not None:                                # Working weights live on G_aug so fill-in edges keep their computed weight
+            for u, v in G_aug.edges():
+                G_aug[u][v]['weight'] = edge_weights.get((u, v), edge_weights.get((v, u), 1.0))
             
         degree_pq = self.create_degree_priority_queue(G_aug)
         eliminated_nodes = []
@@ -430,7 +431,7 @@ class SchurComplementAugmentation:
             if len(neighbours) == 0:
                 continue
             
-            neighbour_weights = [edge_weights.get((v_i, n), edge_weights.get((v_i, n), 1.0)) for n in neighbours]
+            neighbour_weights = [G_aug[v_i][n].get('weight', 1.0) for n in neighbours]
             
             total_weight = sum(neighbour_weights)
             
@@ -439,7 +440,7 @@ class SchurComplementAugmentation:
             
             probs = [w/total_weight for w in neighbour_weights]
             k = np.random.choice(neighbours, p = probs)
-            w_k = edge_weights.get((v_i, k), edge_weights.get((v_i, k), 1.0))
+            w_k = G_aug[v_i][k].get('weight', 1.0)
             
             # Collapse v_i onto k
             collapsed_mapping[v_i] = k
@@ -459,19 +460,18 @@ class SchurComplementAugmentation:
                     logger.warning(f"Skipping edge update ({k}, {j}) - node doesn't exist")
                     continue
                 
-                w_j = edge_weights.get((v_i, j), edge_weights.get((v_i, j), 1.0))
+                w_j = G_aug[v_i][j].get('weight', 1.0)
                 
                 new_weight = (w_k * w_j) /(w_j + w_k)
                 
-                if G_aug.has_edge(k, j):
+                if G_aug.has_edge(k, j):                            # j loses its v_i edge and gains nothing
                     G_aug[k][j]['weight'] = G_aug[k][j].get('weight', 0) + new_weight
-                else:
+                    if j in degree_pq:
+                        self.decrement_degree(degree_pq, j)
+                else:                                               # j swaps v_i for k: degree unchanged; k gains one
                     G_aug.add_edge(k, j, weight = new_weight)
                     if k in degree_pq:
                         self.increment_degree(degree_pq, k)
-                        
-                if j in degree_pq:
-                    self.decrement_degree(degree_pq, j)
                     
             G_aug.remove_node(v_i)
         
@@ -563,7 +563,8 @@ class SchurComplementAugmentation:
     def pop_min_degree(self, degree_pq: Dict) -> int:
         """Pop node with minimum degree from priority queue"""
         min_deg = min(degree_pq.keys())
-        node = degree_pq[min_deg].pop(0)
+        bucket = degree_pq[min_deg]
+        node = bucket.pop(np.random.randint(len(bucket)))           # Random tie-break: a fixed pick made every view identical
         if len(degree_pq[min_deg]) == 0:
             del degree_pq[min_deg]
         return node
@@ -608,16 +609,14 @@ class SchurComplementAugmentation:
         self,
         G: nx.Graph,
         node: int,
-        neighbours: List[int],
-        edge_weights: Dict
+        neighbours: List[int]
     ) -> List[int]:
         """
         Sort neighbors with compression (from C++ compressColumn)
         Implements 'asc', 'desc', 'random' sorting from C++
         """
         def get_weight(n):
-                edge = (node, n) if (node, n) in edge_weights else (n, node)
-                return edge_weights.get(edge, 1.0)
+                return G[node][n].get('weight', 1.0)
         if self.neighbor_sort_method == 'asc':
             return sorted(neighbours, key=get_weight)
         
@@ -642,9 +641,7 @@ class SchurComplementAugmentation:
         self,
         G: nx.Graph,
         v_i: int,
-        sorted_neighbours: List[int],
-        edge_weights: Dict,
-        degree_pq: Optional[Dict]
+        sorted_neighbours: List[int]
     ) -> Tuple[List[Tuple[int, int]], List[float]]:
         """
         Build clique using probabilistic sampling (from C++ getSchurComplement)
@@ -664,9 +661,7 @@ class SchurComplementAugmentation:
         # Get weights and compute cumulative sums (csum, cumspace from C++)
         vals = []
         for neighbor in sorted_neighbours:
-            edge = (v_i, neighbor) if (v_i, neighbor) in edge_weights else (neighbor, v_i)
-            w = edge_weights.get(edge, 1.0)
-            vals.append(w)
+            vals.append(G[v_i][neighbor].get('weight', 1.0))
         
         csum = sum(vals)
         cumspace = np.cumsum(vals)

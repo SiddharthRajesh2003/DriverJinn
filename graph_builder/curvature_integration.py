@@ -220,25 +220,24 @@ class CurvatureFeatureIntegrator:
         ollivier_dict = self.edge_calc.edge_curvature.get('OllivierRicci', {})
         forman_dict = self.edge_calc.edge_curvature.get('FormanRicci', {})
         
-        # Map curvatures to edges
+        # Map curvatures to edges. EdgeCurvature keys are integer node ids (= edge_index indices),
+        # not gene names; a name lookup silently returned 0.0 for every edge (fixed 2026-12-09).
+        missing = 0
         for i in range(num_edges):
             src = edge_index[0, i].item()
             dst = edge_index[1, i].item()
-            
-            # Get node names
-            src_name = self.node_names[src]
-            dst_name = self.node_names[dst]
-            
-            # Get curvatures (try both directions)
-            ollivier_curvatures[i] = ollivier_dict.get(
-                (src_name, dst_name), 
-                ollivier_dict.get((dst_name, src_name), 0.0)
-            )
-            
-            forman_curvatures[i] = forman_dict.get(
-                (src_name, dst_name),
-                forman_dict.get((dst_name, src_name), 0.0)
-            )
+
+            for curv_dict, out in ((ollivier_dict, ollivier_curvatures), (forman_dict, forman_curvatures)):
+                if not curv_dict:
+                    continue                                                    # Method not computed; leave zeros
+                curv =curv_dict.get((src, dst), curv_dict.get((dst, src)))     # Curvature is symmetric; stored in one direction only
+                if curv is None:
+                    missing += 1
+                else:
+                    out[i] = curv
+
+        if missing:
+            raise ValueError(f"{missing} edge curvature lookups failed: curvature dict keys do not match edge_index")
         
         # Create combined edge features
         edge_features = torch.stack([ollivier_curvatures, forman_curvatures], dim=1)

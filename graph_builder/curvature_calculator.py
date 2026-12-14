@@ -30,9 +30,16 @@ class EdgeCurvature:
         
         if not hasattr(self, 'edge_curvature'):
             self.edge_curvature = {}                                                                # Guard: Initialize the dict if it somehow doesn't exist (defensive check)
-        
+
+        # Curvature is computed on the unweighted topology. GraphRicciCurvature reads 'weight' as edge LENGTH,
+        # but Schur-complement fill-in weights are strengths, so weak fill-ins became near-zero lengths and
+        # ORC fell to ~-89 (fixed 2026-12-09). Unweighted also matches the original graph, which has no weights.
+        G_topo = nx.Graph()
+        G_topo.add_nodes_from(self.G.nodes())
+        G_topo.add_edges_from(self.G.edges())
+
         if method =='Ollivier' or method == 'ollivier' or method =='both':                          # Run Ollivier-Ricci computation if requested
-            orc = OllivierRicci(self.G, alpha = 0.5, verbose = 'TRACE', proc = 4, weight='weight')  # Build the ORC solver; alpha = 0.5 balances mass between source and neighbors, proc = 4 uses 4 parallel processes, weight = 'weight' uses edge weights
+            orc = OllivierRicci(G_topo, alpha = 0.5, verbose = 'TRACE', proc = 4)                      # Build the ORC solver on the unweighted topology; alpha = 0.5 balances mass between source and neighbors, proc = 4 uses 4 parallel processes
             orc.compute_ricci_curvature()                                                           # Execute the Ollivier-Ricci computation and annotate orc.G edges in-place
             edge_curvature = {}                                                                     # Temp dict to collect results before storing on self
             for edge in self.G.edges():
@@ -41,7 +48,7 @@ class EdgeCurvature:
         
         
         if method == 'Forman' or method == 'forman' or method == 'both':                            # Run Forman-Ricci computation if requested
-            frc = FormanRicci(self.G, verbose = 'TRACE')                                            # Build the FRC solver (Forman doesn't use mass transport, so no alpha)
+            frc = FormanRicci(G_topo, verbose = 'TRACE')                                           # Build the FRC solver (Forman doesn't use mass transport, so no alpha)
             frc.compute_ricci_curvature()                                                           # Execute the Forman-Ricci computation and annotate frc.G edges in-place
             edge_curvature = {}                                                                     # Temp dict to collect results before storing on self
             

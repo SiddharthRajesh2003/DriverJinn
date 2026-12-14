@@ -139,96 +139,26 @@ def validate_graph_data(data, name="graph", strict=False):
     return len(issues) == 0                                                     # True = clean data, False = issues found (logged but not raised in non-strict mode)
 
 def preprocess_curvature_data(data: Dict, curvature_type: str = 'ollivier') -> Dict:
-    """Preprocess data to ensure curvature dimensions match edge_index with NaN/Inf sanitization"""
+    """Sanitize NaN/Inf curvature and require one value per directed edge, aligned with edge_index.
+
+    The old 2:1 and fallback branches assigned curvature[i] to the i-th *sorted* edge, which misaligned
+    augmented-view curvature (stored in graph edge order). The pipeline now stores per-directed-edge
+    curvature, so any other length means a pre-fix pickle: rebuild it (fixed 2026-12-09).
+    """
     curv_key = f'{curvature_type}_curvature'
     
     if curv_key not in data:
         logger.warning(f"No '{curv_key}' found in data, skipping preprocessing")
         return data                                                             # Nothing to preprocess, return unchanged
     
-    edge_index = data['edge_index']
-    edge_curvature = data[curv_key]
-    
-    # Sanitize curvature values
-    logger.info(f"Sanitizing {curv_key} values...")
-    edge_curvature = sanitize_curvature(edge_curvature, name=curv_key)          # Replace NaN/Inf values before any dimension checjs
-    
-    num_edges = edge_index.shape[1]
-    num_curvatures = edge_curvature.shape[0]
-    
-    logger.info(f"Preprocessing curvature: {num_curvatures} curvatures for {num_edges} edges")
-    
-    if num_curvatures == num_edges:
-        logger.info("Curvature dimensions already match")
-        data[curv_key] = edge_curvature                                         # Dimensions already aligned; just write back the sanitized values
-        return data
-    
-    if num_curvatures * 2 == num_edges:
-        logger.info("Detected undirected curvature for directed edges, matching...")
-        
-        device = edge_curvature.device
-        matched_curvature = torch.zeros(num_edges, device=device, dtype=edge_curvature.dtype)
-        
-        edge_list = edge_index.t().cpu().numpy()                                # [num_edges, 2] for row-wise iteration
-        edge_to_curv_idx = {}
-        
-        for src, dst in edge_list:
-            src, dst = int(src), int(dst)
-            canonical = (min(src, dst), max(src, dst))                          # Canonical form so both directions share the same key
-            if canonical not in edge_to_curv_idx:
-                edge_to_curv_idx[canonical] = len(edge_to_curv_idx)             # Assign next available index on first encounter
-        
-        sorted_edges = sorted(edge_to_curv_idx.keys())
-        edge_to_curv_idx = {edge: i for i, edge in enumerate(sorted_edges)}     # Re-index by sorted order for determination
-        
-        for i, (src, dst) in enumerate(edge_list):
-            src, dst = int(src), int(dst)
-            canonical = (min(src, dst), max(src, dst))
-            curv_idx = edge_to_curv_idx.get(canonical, 0)                       # Look up the curvature index for this canonical edge
-            if curv_idx < num_curvatures:
-                matched_curvature[i] = edge_curvature[curv_idx]                 # Copy undirected curvature to this directed edge
-        
-        data[curv_key] = matched_curvature
-        logger.info(f"Successfully matched {num_curvatures} curvatures to {num_edges} edges")
-    
-    elif num_edges * 2 == num_curvatures:
-        logger.info("Detected directed curvature for undirected edges, averaging...")
-        data[curv_key] = edge_curvature.reshape(-1, 2).mean(dim=1)              # Average forward and backward curvature per undirected edge
-    
-    else:
-        logger.warning(f"Unusual ratio: {num_curvatures} curvatures for {num_edges} edges")
-        device = edge_curvature.device
-        
-        # non-standard ratio: fallback to best-effort canonical matching
-        matched_curvature = torch.zeros(num_edges, device=device, dtype=edge_curvature.dtype)
-        
-        edge_list = edge_index.t().cpu().numpy()
-        edge_to_curv_idx = {}
-        
-        for src, dst in edge_list:
-            src, dst = int(src), int(dst)
-            canonical = (min(src, dst), max(src, dst))
-            if canonical not in edge_to_curv_idx:
-                edge_to_curv_idx[canonical] = len(edge_to_curv_idx)
-        
-        sorted_edges = sorted(edge_to_curv_idx.keys())
-        edge_to_curv_idx = {edge: i for i, edge in enumerate(sorted_edges)}
-        
-        # same canonical matching logic as the 2:1 case above...
-        for i, (src, dst) in enumerate(edge_list):
-            src, dst = int(src), int(dst)
-            canonical = (min(src, dst), max(src, dst))
-            curv_idx = edge_to_curv_idx.get(canonical, 0)
-            if curv_idx < num_curvatures:
-                matched_curvature[i] = edge_curvature[curv_idx]
-            else:
-                matched_curvature[i] = 0.0                                      # No match; use neutral curvature
-        
-        data[curv_key] = matched_curvature
-    
-    # Final sanitization
-    data[curv_key] = sanitize_curvature(data[curv_key], name=f"{curv_key}_matched") # Re-sanitize after matching in case any edge had no match and was left as 0
-    
+    edge_curvature = sanitize_curvature(data[curv_key], name=curv_key)          # Replace NaN/Inf values
+    num_edges = data['edge_index'].shape[1]
+    if edge_curvature.shape[0] != num_edges:
+        raise ValueError(
+            f"{edge_curvature.shape[0]} {curv_key} values for {num_edges} directed edges; "
+            f"rebuild the pickle with the fixed curvature pipeline"
+        )
+    data[curv_key] = edge_curvature
     return data
 
 
@@ -299,6 +229,7 @@ def create_cancer_driver_model(
     dropout: float = 0.2,
     negative_slope: float = 0.2,
     concat_heads: bool = True,
+    pathway_norms: bool = False,
     device: torch.device = None
 ) -> ContrastiveDriverGenePredictor:
     """Factory function to create cancer driver prediction model"""
@@ -321,6 +252,7 @@ def create_cancer_driver_model(
         concat=concat_heads,
         negative_slope=negative_slope,
         dropout=dropout,
+        pathway_norms=pathway_norms,                                        # False keeps pre-2026-12-09 checkpoints loadable
         device=device
     ).to(device)                                                           # Move all parameters to target device immediately after construction
 
@@ -628,7 +560,10 @@ def train_single_fold(
     learning_rate: float = 1e-3,
     weight_decay: float = 1e-5,
     negative_slope: float = 0.2,
-    scheduler_factor: float = 0.7
+    scheduler_factor: float = 0.7,
+    pathway_norms: bool = True,
+    no_augmentation: bool = False,
+    feature_mask_rate: float = 0.0
 ) -> Tuple[ContrastiveDriverGenePredictor, Dict, Dict]:
     
     """Train model on a single fold with ranking objective"""
@@ -716,6 +651,7 @@ def train_single_fold(
         num_heads=num_heads,
         negative_slope=negative_slope,
         concat_heads=concat_heads,
+        pathway_norms=pathway_norms,
         device=device
     )                                                           # Instantiate model with resolved architecture params
     
@@ -860,7 +796,8 @@ def train_single_fold(
         )                                                                       # Create once per epoch; cheaper than creating inside the inner
 
         # Process views with contrastive + ranking loss
-        for accum_step in range(gradient_accumulation_steps):
+        use_views = contrastive_weight > 0 and not no_augmentation
+        for accum_step in range(gradient_accumulation_steps if use_views else 0):     # No-augmentation ablation: skip view passes; the ranking weight (1 - contrastive_weight) is unchanged so only the views differ
             try:
                 # Sample TWO views for contrastive learning
                 # Use deterministic pairing based on epoch for stability
@@ -880,6 +817,8 @@ def train_single_fold(
                 # Adding Gaussian noise to reduce learning rate
                 if model.training:
                     view1_x = view1_x + torch.randn_like(view1_x) * 0.01        # Small Gaussian noise augments the view further; acts as stochastic regularization
+                    if feature_mask_rate > 0:                                   # SCIS-CDG FeatureMasking: same dropped columns for every node; 0 = training-fold mean
+                        view1_x = view1_x * (torch.rand(view1_x.size(1), device=device) >= feature_mask_rate)
                 
                 view1_edge_index = view1['edge_index'].to(device)
                 view1_curvature = view1.get('ollivier_curvature')
@@ -905,6 +844,8 @@ def train_single_fold(
                 # Adding Gaussian noise to reduce the learning rate
                 if model.training:
                     view2_x = view2_x + torch.randn_like(view2_x) * 0.01
+                    if feature_mask_rate > 0:                                   # Fresh mask, independent of view 1's
+                        view2_x = view2_x * (torch.rand(view2_x.size(1), device=device) >= feature_mask_rate)
                 
                 view2_edge_index = view2['edge_index'].to(device)
                 view2_curvature = view2.get('ollivier_curvature')
@@ -1089,7 +1030,7 @@ def train_single_fold(
                 raise e
 
         # Check if we had any successful steps
-        if successful_steps == 0:
+        if successful_steps == 0 and use_views:
             logger.error(f"Epoch {epoch}: All steps failed with OOM. Skipping epoch.")
             optimizer.zero_grad()
             torch.cuda.empty_cache()
@@ -1097,7 +1038,7 @@ def train_single_fold(
         
         # Average loss (combined contrastive + ranking for accurate reporting)
         avg_contrastive_raw = accumulated_contrastive_loss / max(successful_steps, 1)
-        avg_loss = (contrastive_weight * avg_contrastive_raw +
+        avg_loss = (contrastive_weight * avg_contrastive_raw * use_views +
                     (1 - contrastive_weight) * ranking_loss_scale * accumulated_orig_ranking_loss)      # Combined loss for logging
         
         # Check for NaN
@@ -1127,6 +1068,7 @@ def train_single_fold(
         # Compute training NDCG using EMA weights (matches validation evaluation)
         if epoch % validation_frequency == 0 or epoch == num_epochs - 1:
             ema.apply_shadow(actual_model)                  # Swap live weights for EMA shadow weights before evaluation
+            model.eval()                                    # Eval mode: no dropout, and BatchNorm running stats are not updated with EMA-weight activations
             with torch.no_grad():
                 train_scores, _ = model.forward(
                     original_device['x'],
@@ -1139,6 +1081,7 @@ def train_single_fold(
                     labels[train_mask_original], k=50
                 )                                           # NDCG@50 on training set using EMA weights; tracks training progress without overfitting signal
             ema.restore(actual_model)                       # Restore live weights after training metric computation
+            model.train()
             torch.cuda.empty_cache()
         else:
             accumulated_metrics['train_ndcg'] = history['train_ndcg'][-1] if history['train_ndcg'] else 0.0
@@ -1428,8 +1371,8 @@ def main():
                         help='Attention mode for message passing')
     parser.add_argument('--pathway_aggregator', type = str, default='attention',
                         choices= ['attention','concat', 'hierarchical', 'mean'])
-    parser.add_argument('--aggregation', type=str, default='max',
-                        help = 'Aggregation Method')
+    parser.add_argument('--aggregation', type=str, default='add',
+                        help = 'Message-passing aggregation (add, mean, max); all reported results used add')
     parser.add_argument('--learning_rate', type=float, default=5e-4,
                         help='Set the learning rate')
     parser.add_argument('--weight_decay', type=float, default=5e-4,
@@ -1469,8 +1412,8 @@ def main():
                     help='Process nodes in chunks for attention (lower = less memory)')
     parser.add_argument('--return_all_layers', action='store_true', default = False,
                         help = 'Return all layers')
-    parser.add_argument('--decay', type=float, default=0.999,
-                        help = 'Decay rate for Exponential Moving Average for model weights')
+    parser.add_argument('--decay', type=float, default=0.99,
+                        help = 'Maximum EMA decay (one update per epoch, warm-up (1+n)/(10+n)). Pre-2026-12-09 runs used 0.999 without warm-up')
     # ============================================================================
     # MEMORY OPTIMIZATION ARGUMENTS
     # ============================================================================
@@ -1494,8 +1437,20 @@ def main():
                              "HGDC's labelled genes only, with an inner validation split for model selection")
     parser.add_argument('--split_repeat', type=int, default=0,
                         help='Which of the 10 HGDC 5-fold repeats to use (default: 0)')
+    parser.add_argument('--drop_curvature_features', action='store_true', default=False,
+                        help='Ablation: remove the 15 node-level curvature feature columns from x')
+    parser.add_argument('--shared_batch_norm', action='store_true', default=False,
+                        help='Share BatchNorm across pathways (pre-2026-12-09 behaviour); default is one BatchNorm per pathway')
+    parser.add_argument('--no_augmentation', action='store_true', default=False,
+                        help='Ablation: skip the augmented-view contrastive passes, keeping the ranking-loss weight unchanged')
     parser.add_argument('--inner_val_size', type=float, default=0.15,
                         help='Fraction of each training fold held out for early stopping (default: 0.15)')
+    parser.add_argument('--paired_view_file', type=str, default=None,
+                        help="SCIS-CDG-style views: a second pickle (e.g. the r0.1 build) whose view 0 is paired with "
+                             "this dataset's view 0, so the two contrastive views differ in elimination ratio")
+    parser.add_argument('--feature_mask_rate', type=float, default=0.0,
+                        help='SCIS-CDG-style feature masking: per view pass, zero each feature column with this '
+                             'probability (SCIS-CDG uses 0.3). 0 disables')
     args = parser.parse_args()
 
     # ============================================================================
@@ -1549,6 +1504,15 @@ def main():
     original = data['original']                                                             # Original graph with features, edge_index, labels, curvature, kfold_splits
     augmented_views = data['augmented_views']                                               # List of Schur Complement augmented graph dicts
 
+    if args.paired_view_file:                                                               # SCIS-CDG-style: the two views differ in elimination ratio, not only in random draws
+        with open(args.paired_view_file, 'rb') as f:
+            paired = pickle.load(f)
+        if list(paired['original']['node_name']) != list(original['node_name']):
+            raise ValueError(f"{args.paired_view_file} has a different gene order from {args.dataset_file}")
+        augmented_views = [augmented_views[1], paired['augmented_views'][0]]                # View 1: both builds use seed 42, so the two view 0s are nested draws
+        del paired
+        logger.info(f"Paired view 1 of {args.dataset_file} with view 0 of {args.paired_view_file}")
+
     # ============================================================================
     # LIMIT AUGMENTED VIEWS (Memory Optimization)
     # ============================================================================
@@ -1556,6 +1520,13 @@ def main():
         logger.warning(f"Limiting augmented views from {len(augmented_views)} to {args.max_augmented_views} to save memory")
         augmented_views = augmented_views[:args.max_augmented_views]                        # Trim to memory budget; earlier views are kept
     logger.info(f"Using {len(augmented_views)} augmented views for training")
+
+    if args.drop_curvature_features:                                                        # Ablation: the 15 node-curvature columns are appended last by curvature_pipeline.py
+        for d in [original, *augmented_views]:
+            for k in ('x', 'feature', 'x_raw'):
+                if k in d:
+                    d[k] = d[k][:, :-15]
+        logger.info(f"Dropped 15 curvature feature columns; {original.get('feature', original.get('x')).shape[1]} features remain")
     # ============================================================================
 
     # Validate and preprocess
@@ -1579,7 +1550,7 @@ def main():
     
     for i, view in enumerate(augmented_views):
         augmented_views[i] = preprocess_curvature_data(view, curvature_type='ollivier')     # Same alignment for each augmented view
-    
+
     print("✓ Data validation and preprocessing complete")
     print("="*80 + "\n")
     
@@ -1644,8 +1615,12 @@ def main():
             dropout=args.dropout,
             temperature=args.temperature,
             pathway_aggregator=args.pathway_aggregator,
+            aggregation=args.aggregation,
             negative_slope=args.negative_slope,
-            scheduler_factor=args.scheduler_factor
+            scheduler_factor=args.scheduler_factor,
+            pathway_norms=not args.shared_batch_norm,
+            no_augmentation=args.no_augmentation,
+            feature_mask_rate=args.feature_mask_rate
         )                                                                                   # Train one fold end-to-end
         
         all_fold_metrics.append(best_metrics)

@@ -53,6 +53,7 @@ class ContrastiveDriverGenePredictor(nn.Module):
         negative_slope: float = 0.2,
         temperature: float = 0.4,
         dropout: float = 0.2,
+        pathway_norms: bool = False,
         device: torch.device = None
     ):
         super().__init__()
@@ -77,7 +78,8 @@ class ContrastiveDriverGenePredictor(nn.Module):
             attention_mode=attention_mode,
             concat=concat,
             negative_slope=negative_slope,
-            heads = num_attention_heads
+            heads = num_attention_heads,
+            pathway_norms=pathway_norms                 # Per-pathway BatchNorm (new training); False loads pre-2026-12-09 checkpoints
         )
         
         self.aggregator = HybridAggregator(             # two-stage aggregator; first collapses layers, then collapses pathways -> [num_nodes, hidden_channels]
@@ -170,70 +172,6 @@ class ContrastiveDriverGenePredictor(nn.Module):
         z = self.projection(h)                                      # Project embeddings into the contrastive space
         return F.normalize(z, dim=-1)                               # L2-normalize so cosine similarity == dot product; required for NT-Xent
     
-    def match_curvature_to_edges(
-        self,
-        edge_index: torch.Tensor,
-        edge_curvature: torch.Tensor,
-        view_name: str = "view"
-    ) -> torch.Tensor:
-        """
-        Match curvature values to edges when they were computed on undirected graph
-        but edge_index contains both directions.
-        
-        This creates a proper mapping using edge pairs.
-        """
-        num_edges = edge_index.shape[1]                 # Total directed edges (both directions includedd)
-        num_curvatures = edge_curvature.shape[0]        # Number of curvature values (one per undirected edge)
-        device = edge_curvature.device                  # Keep tensor output on same device as input
-        
-        logger.info(f"{view_name}: Matching {num_curvatures} curvatures to {num_edges} edges")
-        
-        # Build mapping from canonical edges to curvature indices
-        curvature_map = {}      # Maps (min_node, max_node) -> curvature scalar
-        
-        # First pass: identify unique undirected edges from edge_index
-        edges_set = set()
-        edge_list = edge_index.t().cpu().numpy()    # Transpose to [num_edges, 2] for row-wise iteration
-        
-        for i, (src, dst) in enumerate(edge_list):
-            src, dst = int(src), int(dst)
-            # Canonical form: smaller node first
-            canonical = (min(src, dst), max(src, dst))      # Canonical form: Smaller index first; ensures both directions map to the same key
-            edges_set.add(canonical)
-        
-        # Sort for consistent ordering
-        unique_edges = sorted(list(edges_set))              # Deterministic ordering so curvature[i] always maps to the same edge
-        
-        if len(unique_edges) != num_curvatures:
-            logger.warning(
-                f"{view_name}: Number of unique edges ({len(unique_edges)}) != "
-                f"number of curvatures ({num_curvatures})"
-            )
-            # Use the minimum to avoid index errors
-            n_to_map = min(len(unique_edges), num_curvatures)           # Map only as many as we safely can to avoid index errors
-        else:
-            n_to_map = num_curvatures                           # Counts match; safe to map all
-        
-        # Map curvatures to canonical edges
-        for i in range(n_to_map):
-            curvature_map[unique_edges[i]] = edge_curvature[i].item()       # Associate each sorted edge with its curvature value
-        
-        # Second pass: assign curvatures to all directed edges
-        matched_curvature = torch.zeros(num_edges, device=device, dtype=edge_curvature.dtype)       # Output tensor; will be filled per directed edge
-        
-        for i, (src, dst) in enumerate(edge_list):
-            src, dst = int(src), int(dst)
-            canonical = (min(src, dst), max(src, dst))              # Look up canonical regardless of direction
-            
-            if canonical in curvature_map:
-                matched_curvature[i] = curvature_map[canonical]     # Assign the curvature of the undirected edge to this directed edge
-            else:
-                # Use mean of available curvatures as fallback
-                matched_curvature[i] = edge_curvature.mean().item() # Fallback; use global mean for any edge not found in the map
-        
-        logger.info(f"{view_name}: Successfully matched curvatures to edges")
-        return matched_curvature        # [num_edges] with curvature values aligned to directed edge_index
-    
     def validate_and_fix_curvature_dimensions(
         self,
         edge_index: torch.Tensor,
@@ -241,34 +179,18 @@ class ContrastiveDriverGenePredictor(nn.Module):
         view_name: str = "view"
     ) -> torch.Tensor:
         """
-        Ensure edge_curvature matches edge_index dimensions
-        
-        Handles the case where curvature is computed for undirected edges
-        but edge_index contains directed edges (both directions)
+        Require one curvature value per directed edge, aligned with edge_index.
+
+        The pipeline stores curvature per directed edge. The old 2:1 branch re-sorted edges and
+        assigned curvature[i] to the i-th sorted edge, which misaligned view curvature (fixed 2026-12-09).
+        Pickles built before that fix fail here on purpose: rebuild them.
         """
-        num_edges = edge_index.shape[1]             # Number of directed edges in the graph
-        num_curvatures = edge_curvature.shape[0]    # Number of curvature values provided
-        
-        if num_curvatures == num_edges:
-            return edge_curvature                   # Dimensions already match; nothing to do
-        
-        elif num_curvatures * 2 == num_edges:
-            # Perfect 2:1 ratio - curvature for undirected, edges are directed
-            logger.info(f"{view_name}: Mapping undirected curvatures to directed edges")
-            return self.match_curvature_to_edges(edge_index, edge_curvature, view_name)     # Expand each undirected curvature to both directed edges
-        
-        elif num_edges * 2 == num_curvatures:
-            # Edge index is undirected but curvature is for both directions
-            logger.info(f"{view_name}: Averaging curvature for undirected edges")
-            return edge_curvature.reshape(-1, 2).mean(dim=1)                                # Collapse both directions into one value per undirected edge
-        
-        else:
-            # Non-standard ratio - use smart matching
-            logger.warning(
-                f"{view_name}: Non-standard curvature dimension: "
-                f"{num_curvatures} curvatures for {num_edges} edges"
+        if edge_curvature.shape[0] != edge_index.shape[1]:
+            raise ValueError(
+                f"{view_name}: {edge_curvature.shape[0]} curvature values for {edge_index.shape[1]} directed edges; "
+                f"rebuild the pickle with the fixed curvature pipeline"
             )
-            return self.match_curvature_to_edges(edge_index, edge_curvature, view_name)     # Best-effort alignment via canonical edge matching
+        return edge_curvature
     
     def compute_augmented_curvature(
         self,
@@ -837,9 +759,8 @@ class ContrastiveDriverGenePredictor(nn.Module):
             edge_index, edge_curvature, "ScoreAllGenes"
         )
         
-        scores, _ = self.forward(features, edge_index, edge_curvature)                      # Forward pass -> [num_nodes] raw scores
-        scores_normalized = torch.sigmoid(scores)                                           # Map raw scores to (0, 1); used as driver probability
-        
+        scores, _ = self.forward(features, edge_index, edge_curvature)                      # Forward pass -> [num_nodes] scores, already in (0, 1): ranking_head ends in a Sigmoid
+
         # Use provided node_names or generate defaults
         if node_names is None:
             node_names = [f"Gene_{i}" for i in range(len(scores))]                          # Fallback gene labels if no names provided
@@ -853,8 +774,7 @@ class ContrastiveDriverGenePredictor(nn.Module):
             'original_index': np.arange(len(scores)),                                       # Preserve original node ordering for alignment checks
             'gene_id': np.arange(len(scores)),  # Original gene ID                          # Same as original_index; kept for compatibility
             'gene_name': node_names,  # <-- Use provided names in original order            # Gene symbol aligned to original node order
-            'driver_score': scores.cpu().numpy(),                                           # Raw scores from ranking head
-            'driver_probability': scores_normalized.cpu().numpy(),                          # Sigmoid-normalized scores
+            'driver_score': scores.cpu().numpy(),                                           # Ranking-head output in (0, 1); not calibrated, use for ranking only
             'true_label': labels.cpu().numpy(),                                             # Ground truth: 1=known_driver, 0=non-driver
         })
         

@@ -8,21 +8,50 @@ A Graph Neural Network framework for cancer driver gene prediction using curvatu
 
 ## Table of Contents
 
-- [Results (HGDC protocol, October 2026)](#results-hgdc-protocol-october-2026)
-  - [Baseline comparison](#baseline-comparison-same-hgdc-splits)
-- [End-to-End Pipeline](#end-to-end-pipeline)
-- [Installation](#installation)
-- [Project Structure](#project-structure)
-- [Pipeline Overview](#pipeline-overview)
-  - [Step 1: Graph Curvature Enhancement](#step-1-graph-curvature-enhancement)
-  - [Step 2: Hyperparameter Search](#step-2-hyperparameter-search)
-  - [Step 3: Model Training](#step-3-model-training)
-  - [Step 4: Result Aggregation](#step-4-result-aggregation)
-  - [Step 5: Candidate Adjustment and Figures](#step-5-candidate-adjustment-and-figures)
-- [Docker Usage](#docker-usage)
-- [Apptainer Usage](#apptainer-usage)
-- [HPC Usage with SLURM](#hpc-usage-with-slurm)
-- [Output Files](#output-files)
+- [DriverJinn](#driverjinn)
+  - [Table of Contents](#table-of-contents)
+  - [Results (HGDC protocol, October 2026)](#results-hgdc-protocol-october-2026)
+    - [Evaluation protocol](#evaluation-protocol)
+    - [Test-set performance](#test-set-performance)
+    - [Baseline comparison (same HGDC splits)](#baseline-comparison-same-hgdc-splits)
+    - [Recovery of known drivers (GGNet, random, ρ = 0.2)](#recovery-of-known-drivers-ggnet-random-ρ--02)
+    - [Length and hub bias in raw rankings](#length-and-hub-bias-in-raw-rankings)
+    - [Unlabelled CGC genes as external validation](#unlabelled-cgc-genes-as-external-validation)
+    - [Robust candidates](#robust-candidates)
+    - [HDAC1 and HDAC2](#hdac1-and-hdac2)
+    - [What the model's explanations show](#what-the-models-explanations-show)
+    - [Known limitations](#known-limitations)
+  - [End-to-End Pipeline](#end-to-end-pipeline)
+  - [Installation](#installation)
+    - [Conda Environment](#conda-environment)
+    - [Manual Installation](#manual-installation)
+    - [Docker Installation](#docker-installation)
+    - [Key Dependencies](#key-dependencies)
+  - [Project Structure](#project-structure)
+  - [Pipeline Overview](#pipeline-overview)
+    - [Step 0: Dataset Format](#step-0-dataset-format)
+    - [Step 1: Graph Curvature Enhancement](#step-1-graph-curvature-enhancement)
+      - [Arguments](#arguments)
+    - [Step 2: Hyperparameter Search](#step-2-hyperparameter-search)
+      - [Arguments](#arguments-1)
+      - [Search Space](#search-space)
+  - [Model Architecture (DriverGenePredictor.py)](#model-architecture-drivergenepredictorpy)
+  - [Loss Function](#loss-function)
+    - [Step 3: Model Training](#step-3-model-training)
+      - [Arguments](#arguments-2)
+    - [Step 4: Result Aggregation](#step-4-result-aggregation)
+      - [Arguments](#arguments-3)
+    - [Step 5: Candidate Adjustment and Figures](#step-5-candidate-adjustment-and-figures)
+  - [Docker Usage](#docker-usage)
+  - [Apptainer Usage](#apptainer-usage)
+  - [HPC Usage with SLURM](#hpc-usage-with-slurm)
+    - [Parallel Training (one fold per GPU)](#parallel-training-one-fold-per-gpu)
+    - [Hyperparameter Search](#hyperparameter-search)
+    - [Preprocessing (all network/strategy combinations)](#preprocessing-all-networkstrategy-combinations)
+  - [Output Files](#output-files)
+    - [Per-Fold Training Output](#per-fold-training-output)
+    - [Aggregated Output](#aggregated-output)
+    - [Hyperparameter Search Output](#hyperparameter-search-output)
 
 
 ## Results (HGDC protocol, October 2026)
@@ -35,7 +64,7 @@ A Graph Neural Network framework for cancer driver gene prediction using curvatu
 
 ### Evaluation protocol
 
-- **Splits:** HGDC's released 5-fold splits (repeat 0) from `baseline_comparison/HGDC/data/<net>/dataset_<net>_ten_5CV.pkl`. Train and test genes are drawn only from HGDC's labelled genes (796 drivers, 2,187 non-drivers; 1,809 / 1,301 labelled genes are present in GGNet / PathNet). This makes the numbers directly comparable with HGDC, EMOGI and MTGCN.
+- **Splits:** HGDC's released 5-fold splits (repeat 0) from `baseline_comparison/HGDC/data/<net>/dataset_<net>_ten_5CV.pkl`. Train and test genes are drawn only from HGDC's labelled genes (796 drivers, 2,187 non-drivers; 1,809 / 1,299 / 1,742 labelled genes are present in GGNet / PathNet / PPNet). This makes the numbers directly comparable with HGDC, EMOGI and MTGCN.
 - **Model selection:** 15% of each fold's training genes (stratified) form an inner validation set used for early stopping. Each test fold is evaluated once, at the end.
 - **Unlabelled genes** are never used as labels. They are only scored.
 - **Candidate ranking:** genes are ranked by mean within-fold rank, because raw scores are not calibrated across folds. A *consensus candidate* is an unlabelled gene that is among the top 100 unlabelled genes in ≥ 3 of 5 folds. No significance test is applied.
@@ -45,7 +74,7 @@ A Graph Neural Network framework for cancer driver gene prediction using curvatu
 
 ### Test-set performance
 
-Mean ± SD over the 5 HGDC test folds (about 39% of test genes are drivers). AUPRC is average precision:
+Mean ± SD over the 5 HGDC test folds (drivers are 39% / 46% / 41% of test genes on GGNet / PathNet / PPNet). AUPRC is average precision:
 
 | Network | Strategy | ρ | AUROC | AUPRC | NDCG@50 | P@50 |
 |---------|----------|---|-------|-------|---------|------|
@@ -70,7 +99,8 @@ Mean ± SD over the 5 HGDC test folds (about 39% of test genes are drivers). AUP
 
 **Key observations:**
 - **Network choice dominates.** Mean AUPRC is about 0.79 for PathNet, 0.77 for PPNet and 0.75 for GGNet.
-- **The Schur elimination strategy and ratio have at most a modest effect.** Within a network, AUPRC spans 0.016–0.025 across the six settings, comparable to the fold-to-fold SD (0.017–0.055). The one consistent pattern is on PathNet, where random elimination scores about 0.02 lower than priority and coarsening at both ratios; no paired fold-level test has been run on this. No ablation without contrastive augmentation has been run yet, so the contribution of the augmentation itself is untested.
+- **The Schur elimination strategy and ratio have no detectable effect.** Within a network, AUPRC spans 0.016–0.025 across the six settings, comparable to the fold-to-fold SD (0.017–0.055). On PathNet, random elimination has a 0.01–0.02 lower mean AUPRC than priority and coarsening, but it is lower in only 2–3 of 5 folds (paired t p ≥ 0.28; Friedman across the six settings p = 0.96). See `Downstream/strategy_paired_test.py`.
+- **No single component is needed for accuracy** (ablations on random ρ = 0.2, `model_results_ablation-2026-11-20/`; RESULTS.md Supplementary Table S1). Removing contrastive augmentation lowers AUPRC on PathNet (−0.022) and GGNet (−0.011) but not PPNet. Removing the curvature features changes nothing (|ΔAUPRC| ≤ 0.009). No alternative attention mode is significantly worse than the hybrid default (gated is slightly lower on GGNet and PPNet). Standard attention, the only mode that actually splits edges by curvature, scores +0.004 to +0.023 higher. No difference survives multiple-comparison correction.
 - NDCG@50 and P@50 are much higher than in earlier runs because the test set now contains only labelled genes. They are not comparable with the withdrawn numbers.
 - **Tuned hyperparameters did not help.** All 18 configurations were retrained with Optuna-tuned hyperparameters (`model_results_2026-11-13/`). Mean AUROC moved 0.823 → 0.828, AUPRC 0.768 → 0.772 and NDCG@50 0.872 → 0.870, all within the fold SD (~0.03). The table above therefore keeps the October 2026 run. Consensus candidate lists overlap only ~30–60% between the two runs, so individual novel-gene calls should be treated as unstable.
 
@@ -178,6 +208,8 @@ Twenty-four unlabelled genes are adjusted consensus candidates in ≥ 8 of the 1
 | RNA polymerase II | POLR2K (12), POLR2C (10), POLR2G (8), MNAT1 (8) |
 | Cell cycle & survival | CDKN2B (12), PPP1R13L (11), RFC2 (8), BNIP3L (8) |
 
+PRMT6, PPP1R13L, and BNIP3L and CDKN2B on PathNet are supported only by their proximity to known drivers, not by their own features (see [What the model's explanations show](#what-the-models-explanations-show)). Treat them as weak candidates.
+
 ITGB1 (Tier 2) and CBFB (Tier 1) are CGC genes that HGDC does not label. Per-network counts and KEGG enrichment are in [RESULTS.md](RESULTS.md) §3.7.
 
 Candidate lists depend heavily on the network. Under random elimination at ρ = 0.2, 72 adjusted candidates are unique to GGNet, 37 to PathNet and 49 to PPNet, and only EPHA2 and HDAC1 are shared by all three. Only EPHA2, ITGB1 and HDAC1 are recovered in at least five of the six configurations on every network.
@@ -201,11 +233,26 @@ RBBP4 is excluded because it is an HGDC labelled non-driver, so it cannot be a c
 
 ---
 
+### What the model's explanations show
+
+Details are in [RESULTS.md](RESULTS.md) §3.5, §3.9 and §3.10. The scripts are in `Downstream/`.
+
+- **Pathway attention does not explain the predictions.** In the default `hybrid` attention mode, edges are not split by curvature (`model/message_passing.py:184` filters only in `standard` mode). The "positive", "negative" and "all" pathways therefore see the same edges and differ only in initialisation. The weights are near-uniform, and driver–non-driver differences reverse between independently trained runs. On PPNet and PathNet, removing a gene's highest-weighted pathway changes its score no more than removing its lowest-weighted one.
+- **DriverJinn's distinctive candidates sit next to known drivers.** Compared with a feature-only SVM, DriverJinn nominates largely different genes (Jaccard 0.03–0.18). The genes only DriverJinn nominates have 2.1–4.2× the degree-expected fraction of driver neighbours. Personalised PageRank does not reproduce them.
+- **The trained model depends on those driver edges.** Removing a robust candidate's edges to labelled drivers lowers its rank in 95% of cases, and by more than removing the same number of non-driver edges in 90%. Support rests on a few recurrent drivers (chiefly KMT2D/KMT2C, PIK3CA and TP53). It replicates across independently trained runs and between PathNet and PPNet, but not on GGNet.
+- **Exceptions:** ITGB1 barely moves when its driver edges are removed. ITGB3 (GGNet) and MEIS1 (PathNet) are recovered with no driver neighbour.
+- **The dependence comes from averaging neighbours' features, not from memorised labels, and it has a cost.** Holding out a gene's driver neighbours barely changes its score (≤ 0.03 percentile, against 0.41–0.62 for a ranker that uses neighbours' training labels). Among held-out genes with dense driver neighbourhoods, however, DriverJinn ranks drivers worse than the SVM (AUROC 0.69 vs 0.84 on PathNet, 0.69 vs 0.80 on PPNet), and its false positives concentrate there. Most robust candidates still sit where held-out genes with the same DriverJinn and SVM scores are drivers 7–15× more often than the base rate. PRMT6, PPP1R13L, and BNIP3L and CDKN2B on PathNet do not. Details are in [RESULTS.md](RESULTS.md) §3.10.5; the scripts are `Downstream/proximity_shortcut.py`, `proximity_memorisation.py` and `proximity_calibration.py`.
+
+---
+
 ### Known limitations
 
-- **Checkpoints do not reproduce the saved scores.** Reloading an October 2026 checkpoint gives per-gene scores with Spearman 0.84 against the saved `*_all_genes_scored.csv`; the cause is unresolved. All results above come from the saved scores, and per-gene pathway-attention analysis is blocked until this is resolved.
 - **Not competitive with current baselines.** On the same splits DriverJinn trails SCIS-CDG, HGDC and an SVM on every network (see [Baseline comparison](#baseline-comparison-same-hgdc-splits)).
-- **Analyses not yet run:** the no-augmentation, curvature-feature and attention-mode ablations.
+- **Curvature components do not improve accuracy.** In ablations, neither the curvature features nor curvature-conditioned attention helps (see Key observations above).
+- **Pathway attention is not a faithful explanation**, and the hybrid-mode pathways are not curvature-specific (see above).
+- **Candidate lists are partly stochastic.** Only 13 of the 24 robust candidates are robust again in the replication run.
+- **Weaker near known drivers.** For held-out genes with many driver neighbours, the model leans on its neighbours' features and ranks drivers worse than a feature-only SVM. Candidates supported only by proximity are weak (see above).
+- **Analyses not yet run:** λ sensitivity and Ollivier vs Forman curvature ablations.
 
 ## End-to-End Pipeline
 
@@ -592,7 +639,7 @@ python -m model.train_model \
     --dropout 0.3 \
     --attention_mode hybrid \
     --pathway_aggregator hierarchical \
-    --aggregation max \
+    --aggregation add \
     --negative_slope 0.25 \
     --attention_chunk_size 1000 \
     --gradient_accumulation_steps 8 \
@@ -645,7 +692,7 @@ python -m model.train_model \
 | `--negative_slope` | float | 0.2 | LeakyReLU negative slope in GNN layers |
 | `--attention_mode` | choice | `hybrid` | `standard`, `edge_feature`, `bias`, `gated`, `hybrid` |
 | `--pathway_aggregator` | choice | `attention` | `attention`, `concat`, `hierarchical`, `mean` |
-| `--aggregation` | str | `max` | Message passing aggregation method |
+| `--aggregation` | str | `add` | Message passing aggregation method (`add`, `mean`, `max`); all reported results used `add` |
 
 **Optimization:**
 
@@ -776,7 +823,7 @@ docker run --gpus all -v "your/working/directory:/app" cydarthvader/driverjinn \
      --dropout 0.3 \
      --attention_mode hybrid \
      --pathway_aggregator hierarchical \
-     --aggregation max \
+     --aggregation add \
      --negative_slope 0.25 \
      --attention_chunk_size 1000 \
      --gradient_accumulation_steps 8 \
@@ -812,7 +859,7 @@ apptainer run --nv docker://cydarthvader/driverjinn \
      --dropout 0.3 \
      --attention_mode hybrid \
      --pathway_aggregator hierarchical \
-     --aggregation max \
+     --aggregation add \
      --negative_slope 0.25 \
      --attention_chunk_size 1000 \
      --gradient_accumulation_steps 8 \

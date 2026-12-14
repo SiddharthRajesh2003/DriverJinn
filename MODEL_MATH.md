@@ -54,12 +54,12 @@ different variant, and an ablation reviewer will ask which one you used.
 ### Verified against the code — all three confirmed
 
 - **Per-fold scaler (2.2) ✓.** `normalize_features_per_fold`
-  ([train_model.py:438](model/train_model.py#L438)) constructs a fresh
-  `StandardScaler()` at [:464](model/train_model.py#L464) and fits it on
+  ([train_model.py:468](model/train_model.py#L468)) constructs a fresh
+  `StandardScaler()` at [:494](model/train_model.py#L494) and fits it on
   `raw_features_np[train_mask_np]`; it is called from inside the fold loop at
-  [:637](model/train_model.py#L637) and reads `original.get('x_raw', features)`
+  [:673](model/train_model.py#L673) and reads `original.get('x_raw', features)`
   to avoid double-normalising. The description is accurate.
-- **NDCG gain convention (2.6) ✓.** [DriverGenePredictor.py:1139](model/DriverGenePredictor.py#L1139)
+- **NDCG gain convention (2.6) ✓.** [DriverGenePredictor.py:1065](model/DriverGenePredictor.py#L1065)
   sets `gains = sorted_labels` — linear gain, no exponentiation.
 - **Ollivier idleness (S1.1) ✓.** `alpha=0.5` is passed explicitly at
   [curvature_calculator.py:35](graph_builder/curvature_calculator.py#L35). The
@@ -81,13 +81,10 @@ SCIS-CDG [20] → DriverJinn.
 premise on your exact networks.** Zhang *et al.* measured the homophily ratio of
 driver genes — the fraction of a driver's neighbours that are themselves drivers —
 and found 0.0951 on GGNet, 0.1853 on PathNet and 0.2085 on PPNet, concluding all
-three are heterophilic. Heterophily and negative Ricci curvature are the same
-phenomenon viewed from two angles: a gene whose neighbours are unlike it and unlike
-each other sits on edges whose endpoint neighbourhoods barely overlap, which is what
-negative $\kappa$ measures. So HGDC has already shown, on these networks, that
-drivers occupy the positions curvature is built to detect. M1 now states this. It is
-the strongest single sentence available for motivating the method, and it costs you
-nothing because HGDC is a baseline you were going to cite anyway.
+three are heterophilic. *(Revised 2026-11-17.)* Heterophily is a label-level
+property and curvature a topological one; they are not the same measurement and
+neither implies the other. They are mutually reinforcing motivations, not one fact.
+§2.1 now states this in two sentences; the full argument moved to Discussion §4.1.
 
 ### Two corrections HGDC forces
 
@@ -221,17 +218,12 @@ response [2] and to prognosis in ovarian carcinoma [3]. DriverJinn takes this
 signal from a global network descriptor to a per-gene predictive feature and an
 inductive bias inside message passing.
 
-There is direct evidence that drivers occupy the low-curvature regions of the
-specific networks used here. Zhang *et al.* measured the homophily ratio of known
-driver genes — the fraction of a driver's neighbours that are themselves drivers —
-and obtained 0.0951 on GGNet, 0.1853 on PathNet and 0.2085 on PPNet, well below the
-0.5 threshold at which a network is considered heterophilic [4]. A driver whose
-neighbours are largely non-drivers, and whose neighbours are largely unlike one
-another, sits on edges whose endpoint neighbourhoods barely overlap — precisely the
-configuration that yields $\kappa(u,v) < 0$. Heterophily as measured by [4] and
-negative Ricci curvature are therefore two views of the same structural fact, and
-GGNet, the most heterophilic of the three networks, is also the one on which
-homophily-assuming GCN architectures degrade most [4]. Curvature offers a way to
+Drivers on these networks are also heterophilic. Zhang *et al.* measured the driver
+homophily ratio, the fraction of a driver's neighbours that are themselves drivers,
+as 0.0951 on GGNet, 0.1853 on PathNet and 0.2085 on PPNet, well below 0.5 [4].
+Heterophily is a property of the labels and curvature a property of the topology, so
+neither implies the other, but both suggest that averaging over a driver's
+neighbourhood fits these networks poorly (Discussion §4.1). Curvature offers a way to
 condition on that structure rather than average over it.
 
 For an edge $(u,v)$, let $\mu_u$ be the lazy random-walk measure at $u$ — mass
@@ -260,9 +252,11 @@ quantity has an independent justification from the learning side: Topping *et al
 proved that negatively curved edges are precisely the edges responsible for
 over-squashing in message-passing networks, the failure mode in which information
 from distant nodes is compressed to the point of loss [10,11]. Curvature therefore
-identifies both the topological positions we expect drivers to occupy and the
-positions where a naive GNN would fail to propagate their signal — which is why it
-is used both as a node feature (2.2) and inside message passing (2.4).
+marks both the topological positions where we expected drivers to sit and the
+positions where a naive GNN would fail to propagate their signal. This motivated
+using it both as a node feature (2.2) and inside message passing (2.4). Neither use
+improved accuracy in ablations (Results §3.3), and whether drivers sit on negatively
+curved edges of these networks is not tested here.
 
 > Supplementary: exact transport LP and coupling formulation (S1.1); augmented
 > Forman–Ricci curvature, used for node features only (S1.2).
@@ -301,14 +295,14 @@ blocks together are cheaper than either alone would be reliable. The homophily
 descriptor $\mathrm{hom}_v$ follows the curvature-constrained homophily metric of
 Attali *et al.* [12]: it approaches 1 when a gene sits in a curvature-homogeneous
 neighbourhood and drops at the interface between a dense module and a tree-like
-bridge — the position many known drivers occupy
+bridge, the position the curvature argument expects drivers to occupy
 ([graph_builder/curvature_integration.py:92-175](graph_builder/curvature_integration.py#L92-L175)).
 
 **Normalisation.** Features are stored unnormalised; within each cross-validation
 fold a `StandardScaler` [14] is fit on that fold's **training nodes only** and
 applied to all nodes and every augmented view
-([model/train_model.py:435](model/train_model.py#L435), applied per fold at
-[model/train_model.py:636](model/train_model.py#L636)). Scaler parameters are
+([model/train_model.py:468](model/train_model.py#L468), applied per fold at
+[model/train_model.py:673](model/train_model.py#L673)). Scaler parameters are
 therefore estimated without reference to held-out genes, so no distributional
 information from the validation or test split enters training.
 
@@ -365,8 +359,9 @@ expectation is the exact complement (S3.1). Resistance preservation therefore ho
 in expectation and, by the matrix-martingale analysis of [23], as a spectral
 approximation with high probability, rather than exactly.
 
-Two views are drawn independently at $\rho = 0.2$ under one of three elimination
-orders (`random`, `priority`, `coarsening`; `random` performs best).
+Two views are drawn independently at $\rho \in \{0.1, 0.2\}$ under one of three
+elimination orders (`random`, `priority`, `coarsening`). Within a network, the six
+settings differ by at most 0.025 in test AUPRC (Results §3.3).
 
 > Supplementary: the sampling recursion (S3.1); elimination-order comparison (S3.2);
 > cross-view gene alignment (S3.3).
@@ -407,14 +402,18 @@ edge attribute in the sense of [25].
 
 **Multi-pathway encoding.** Following the curvature-regime × hop-depth factorisation
 of [12], the encoder runs six independent stacks, one for each combination of
-curvature regime $\{$positive, negative, all$\}$ and propagation depth
+edge set $\{$positive, negative, all$\}$ and propagation depth
 $\{$1-hop, 2-hop$\}$, and combines them with a learned per-gene attention over
 pathways ([model/curvature_aware_gnn.py](model/curvature_aware_gnn.py),
-[model/multi_layer_attention.py](model/multi_layer_attention.py)). The resulting
-pathway weights $a^{(c,\eta)}_v$ are directly interpretable: they report whether a
-given gene's score is driven by its bottleneck interactions or its in-module ones,
-and are reported for top-ranked predictions. Interpretability of this kind is a
-standing expectation for network-based driver methods [26,27].
+[model/multi_layer_attention.py](model/multi_layer_attention.py)). The edge sets
+are curvature-specific only in the `standard` attention mode, which splits edges at
+the median curvature (S4.4). In the default `hybrid` mode, all three edge-set
+pathways run on the full edge set, so at each hop depth they share architecture and
+input and differ only in initialisation; curvature acts only through the attention
+logits above. The pathway weights $a^{(c,\eta)}_v$ of a hybrid model therefore do
+not measure reliance on positively or negatively curved interactions. We tested
+them as an explanation by removing pathways (2.8) and found them not faithful
+(Results §3.5).
 
 > Supplementary: the four alternative attention modes and their ablation (S4.1);
 > stabilised softmax (S4.2); two-hop propagation and layer composition (S4.3); the
@@ -534,7 +533,7 @@ $$
 
 using linear gain; under binary relevance this is identical to the exponential gain
 $2^{y}-1$ convention [42]
-([model/DriverGenePredictor.py:1122](model/DriverGenePredictor.py#L1122)).
+([model/DriverGenePredictor.py:1065](model/DriverGenePredictor.py#L1065)).
 
 **Why NDCG@50 and Precision@50 rather than AUROC.** The ranking is deployed over
 the whole network, where known drivers are rare (716 of 11,395 genes, ≈6%, on
@@ -545,9 +544,9 @@ precision-oriented measures give a more faithful picture of what a classifier wi
 do in deployment [43]. More importantly, AUROC does not match the use case: the
 output of this method is a shortlist a lab will follow up experimentally, so what
 matters is how many true drivers appear in the top tens of genes. NDCG@50 measures
-that, with a position discount. AUROC, AUPRC, Precision@K, Recall@K
-($K \in \{10,20,50,100\}$) and MRR are all reported for comparability with prior
-work [26,27,37], since the published baselines on these three networks report AUC
+that, with a position discount. AUROC, AUPRC and Precision@50 are reported
+alongside it for comparability with prior work [26,27,37]; Recall@K, MRR and $F_1$
+are computed by the code but not reported, since the published baselines on these three networks report AUC
 and AUPR under 10 repetitions of 5-fold cross-validation [4] and a comparison is
 otherwise impossible.
 
@@ -558,7 +557,8 @@ and SVM figures [4], and can be tabulated against them directly. Two caveats
 remain. First, those figures average 10 repetitions of 5-fold cross-validation,
 whereas DriverJinn reports repetition 0; this is stated alongside any comparison
 table. Second, on HGDC's test folds drivers make up ≈39–46% of genes, so a random
-ranking already scores NDCG@50 and Precision@50 near that share; these values are
+ranking already scores NDCG@50 and Precision@50 near that share (39% on GGNet,
+46% on PathNet, 41% on PPNet); these values are
 not comparable with any computed over the full network. No prior method on these
 networks reports NDCG@K, so where a ranking comparison is required, baselines are
 rerun from their released implementations on the same folds and scored with the
@@ -623,6 +623,85 @@ Fisher's exact test, and results are reported for both raw and adjusted lists
 Because the unlabelled pool excludes HGDC's annotated genes, a CGC gene here is
 one that HGDC's training labels missed. This makes the test a check against an
 independent reference, not a recovery of training positives.
+
+---
+
+## 2.8 Replication, ablation and explanation analyses
+
+**Replication run.** To test reproducibility, all 18 configurations were retrained
+with hyperparameters chosen by Optuna [72] (TPE sampler, Hyperband pruning, 50
+trials) to maximise inner-validation average precision on HGDC's folds. The test
+folds were never scored during the search
+([model/hyperparameter_search.py](model/hyperparameter_search.py)). The tuned
+values were $K = 2$ concatenated heads, $\tau = 0.426$, dropout 0.399,
+$\lambda = 0.120$, $\varsigma = 5.26$, learning rate $1.60\times10^{-3}$, weight decay
+$1.46\times10^{-6}$, LeakyReLU slope 0.143, LR factor 0.636 and LR patience 139 checks
+([run_model_array.sh](run_model_array.sh)); everything else is as in S7.3. The
+replication run is used only to test reproducibility (Results §3.5, §3.8, §3.10.3).
+
+**Component ablations.** Under random elimination at $\rho = 0.2$, one component was
+changed at a time on each network, with the hyperparameters of S7.3 and the same
+splits: the contrastive term removed ($\lambda = 0$, so the Schur views are never
+used); the fifteen curvature descriptors removed ($d = 58$); and each of the four
+alternative attention modes (S4.1) in place of `hybrid`
+([run_ablation_array.sh](run_ablation_array.sh)). The full-model reference is the
+main run's corresponding folds, trained in an earlier batch. Each variant is compared
+with it by a two-sided paired t-test over the five folds, uncorrected.
+
+**Pathway attention and masking.** Each main-run checkpoint was reloaded (EMA
+weights, aggregation `add`) and every gene re-scored. A fold was used only if the
+recomputed scores matched the saved ones (Spearman $r_s \ge 0.99999$, met by all 90).
+The per-gene pathway weights were then recorded
+([Downstream/extract_pathway_attention.py](Downstream/extract_pathway_attention.py)).
+For masking, the six layer-aggregated pathway embeddings were captured at the input of
+the pathway aggregator, and only the aggregator, output projection and ranking head
+were re-run with one pathway, or one group of three pathways sharing an edge-set name,
+removed; the aggregator's softmax renormalises over the rest
+([Downstream/pathway_masking.py](Downstream/pathway_masking.py)). An explanation is
+called faithful here if, within a gene, the pathways ranked highest by weight are the
+ones whose removal changes the score most. This was measured by the within-gene
+Spearman correlation between the six weights and the six absolute score changes, and
+by comparing removal of the highest- and lowest-weighted pathway
+([Downstream/mask_analysis.py](Downstream/mask_analysis.py)). Held-out drivers and
+non-drivers were compared per configuration by a two-sided Mann–Whitney U test on
+test-fold labelled genes, uncorrected; configurations share genes and are not
+independent ([Downstream/attn_analysis.py](Downstream/attn_analysis.py)).
+
+**Comparator rankers.** Three simpler rankers were passed through the same
+length/degree adjustment, FLAGS filter and consensus rule as DriverJinn (2.7). The
+first is an RBF-kernel SVM [71] on the 58 standardised input features, trained on
+each HGDC training fold and ranked by its decision function
+([Downstream/svm_candidates.py](Downstream/svm_candidates.py)). The second is
+personalised PageRank seeded uniformly on each fold's training drivers, with restart
+probability 0.15 and 100 iterations. The third ranks genes by the fraction of their
+neighbours that are training drivers
+([Downstream/propagation_check.py](Downstream/propagation_check.py)). A candidate's
+driver-neighbour ratio is the fraction of its neighbours that are labelled drivers,
+divided by the mean of that fraction over unlabelled genes in the same degree decile
+([Downstream/neighbourhood_check.py](Downstream/neighbourhood_check.py)).
+
+**Neighbour ablation.** Each robust candidate (Results Table 3) was analysed on every
+network on which it was a consensus candidate in at least one configuration and had
+at least one labelled-driver neighbour. For each main-run checkpoint, three kinds of
+edge removal were applied, each followed by re-scoring every gene:
+
+- every edge between the candidate and a labelled driver (HGDC label 1, in any fold)
+  was removed in both directions, together with its curvature value;
+- as a control, the same number of edges to randomly chosen non-driver neighbours was
+  removed, in five independent draws;
+- under random elimination at $\rho = 0.2$ only, each driver edge was removed one at a
+  time (leave-one-out).
+
+Two-hop propagation is rebuilt from the remaining edges, so a removed edge leaves
+every pathway; the curvature of the remaining edges is not recomputed. As for
+attention, the unmodified scores had to match the saved ones. A candidate's rank is
+its position among all genes in the network. Its effect is the rank change under the
+driver cut minus the median rank change of the five controls, tested against zero
+with a two-sided Wilcoxon signed-rank test. In the leave-one-out analysis, a driver's
+support is its share of the summed score drop over all of the candidate's driver
+edges. The whole analysis was repeated on the replication run
+([Downstream/neighbour_ablation.py](Downstream/neighbour_ablation.py),
+[Downstream/neighbour_ablation_summary.py](Downstream/neighbour_ablation_summary.py)).
 
 ---
 
@@ -738,7 +817,7 @@ $w^{\text{new}}_{uu'} \mathrel{+}= w_{vu}w_{vu'} / \max(\deg v, 1)$
 | Strategy | Order of $B$ | Effect |
 |---|---|---|
 | `priority` | ascending degree (min-degree heap) | minimises fill-in; conservative views |
-| `random` | uniform permutation | maximum view diversity; best empirical NDCG |
+| `random` | uniform permutation | maximum view diversity |
 | `coarsening` | collapse onto a neighbour | contracts rather than marginalises |
 
 Minimum-degree ordering is the classical fill-reducing heuristic for sparse Cholesky
@@ -794,6 +873,11 @@ $$
 
 **(e) `hybrid`** — default; see §2.4.
 
+Ablation: each of (a)–(d) was trained in place of `hybrid` on all three networks
+(random elimination, ρ = 0.2). None was significantly worse than `hybrid` (`gated` was
+slightly lower on GGNet and PPNet), and `standard` matched or exceeded it on every
+network (RESULTS.md §3.3, Supplementary Table S1).
+
 ### S4.2 Stabilised softmax
 
 $$
@@ -840,9 +924,13 @@ E^{\ast} = E,
 $$
 
 with a floor $|E^c| \ge \lceil \varrho_{\min}|E| \rceil$, $\varrho_{\min}=0.15$,
-enforced by top-$k$ fallback. This is the hard curvature partition of [12]. It is
-bypassed under the default `hybrid` mode, where the pathway distinction is carried
-by learned parameters instead.
+enforced by top-$k$ fallback ([model/message_passing.py:231-285](model/message_passing.py#L231-L285)).
+This is a median split, not a split at $\kappa = 0$; it is the hard curvature
+partition of [12] in that form. It is applied only in `standard` mode
+([model/message_passing.py:184](model/message_passing.py#L184)). Under the default
+`hybrid` mode, and under `edge_feature`, `bias` and `gated`, every pathway uses the
+full edge set $E$, so the three edge-set pathways at each hop depth differ only in
+initialisation.
 
 ## S5. Encoder and aggregation
 
@@ -854,6 +942,9 @@ $$
 \mathcal{C} \times \mathcal{H} = \{+,-,\ast\} \times \{1\text{-hop}, 2\text{-hop}\}
 \;\Longrightarrow\; 6\ \text{pathways}
 $$
+
+$E_c$ below is the curvature-filtered edge set of S4.4 in `standard` mode and the
+full edge set $E$ for every $c$ in all other modes, including the default `hybrid`.
 
 After shared projection
 $h^{(0)}_v = \operatorname{Dropout}\bigl(\operatorname{ReLU}(W_{\text{in}}\hat{x}_v)\bigr)$,
@@ -1031,7 +1122,7 @@ the values seen under the earlier all-gene protocol.
 | dropout $p$ | 0.3 | $\varsigma$ (ranking scale) | 5.0 |
 | $\rho$ | 0.2 | views $n_V$ | 2 |
 | attention mode | `hybrid` | pathway aggregation | `hierarchical` |
-| aggregation $\bigoplus$ | `max` | $\gamma$ (EMA) | 0.999 |
+| aggregation $\bigoplus$ | `add` | $\gamma$ (EMA) | 0.999 |
 | lr / weight decay | 5e-4 / 5e-4 | accumulation $T$ | 8 |
 | $\gamma$ (focal) | 2.0 | pairs $P$ | 512 |
 | $\varrho_{\min}$ | 0.15 | LeakyReLU slope | 0.25 |
@@ -1039,7 +1130,10 @@ the values seen under the earlier all-gene protocol.
 | validation interval | 20 epochs | inner validation fraction | 0.15 |
 | LR factor / patience | 0.5 / 5 checks | early-stopping patience | 15 checks |
 
-Values match the cluster run script, [run_model_array.sh](run_model_array.sh).
+These are the main run's values (`model_results_2026-10-16`; `run_model_array.sh` at
+commit f800a7c, reproduced in [run_ablation_array.sh](run_ablation_array.sh)). The
+current [run_model_array.sh](run_model_array.sh) holds the Optuna-tuned values of the
+replication run (2.8).
 
 ### S7.4 Complexity
 
@@ -1109,8 +1203,8 @@ only for comparison with them (2.6).
 
 with $r(v)$ the 1-indexed rank of driver $v$, $K \in \{10,20,50,100\}$. NDCG as in
 [42]; see [43] on the interpretation of AUROC and AUPRC under the present class
-imbalance. Also reported: $F_1$ at the optimal PR-curve threshold and at $0.5$, and
-the median/mean rank of known drivers
+imbalance. Also computed but not reported: $F_1$ at the optimal PR-curve threshold
+and at $0.5$, and the median/mean rank of known drivers
 ([model/DriverGenePredictor.py:770-840](model/DriverGenePredictor.py#L770-L840)).
 Metrics computed with scikit-learn [14].
 
@@ -1197,6 +1291,13 @@ correcting. Numbered in order of first citation in the Methods.
 67. Shyr C, Tarailo-Graovac M, Gottlieb M, Lee JJM, van Karnebeek C, Wasserman WW. FLAGS, frequently mutated genes in public exomes. *BMC Med Genomics* 2014;7:64.
 68. Frankish A, Diekhans M, Ferreira AM, *et al.* GENCODE reference annotation for the human and mouse genomes. *Nucleic Acids Res* 2019;47:D766–D773.
 
+*Added Nov 2026 for the baseline comparison (Results §3.2, Table 2).*
+
+69. Kipf TN, Welling M. Semi-supervised classification with graph convolutional networks. *ICLR* 2017. [GCN]
+70. Defferrard M, Bresson X, Vandergheynst P. Convolutional neural networks on graphs with fast localized spectral filtering. *NeurIPS* 2016;29:3844–3852. [ChebNet]
+71. Cortes C, Vapnik V. Support-vector networks. *Mach Learn* 1995;20:273–297. [SVM]
+72. Akiba T, Sano S, Yanase T, Ohta T, Koyama M. Optuna: a next-generation hyperparameter optimization framework. *Proc. 25th ACM SIGKDD* 2019:2623–2631. [Optuna]
+
 ---
 
 # PART III — INTERNAL
@@ -1207,7 +1308,10 @@ correcting. Numbered in order of first citation in the Methods.
 
 The math is now sourced; these determine acceptance and are not derivable from code.
 
-- [ ] **Baseline comparison.** HGDC [4] already publishes AUC/AUPR for HGDC, MTGCN,
+- [x] **Baseline comparison.** Done (RESULTS.md §3.2, Table 2: SCIS-CDG, HGDC and
+      HGDC's six baselines retrained on repeat 0). Still open, optional: other split
+      repeats; NDCG@K for the baselines; non-network methods. Original note:
+      HGDC [4] already publishes AUC/AUPR for HGDC, MTGCN,
       EMOGI, GCN, GAT, Chebnet and SVM on exactly GGNet/PathNet/PPNet under 10×
       5-CV. The protocol now matches (HGDC's own folds, repeat 0), so those numbers
       are quotable with a note that DriverJinn reports one of the ten repeats; run
@@ -1233,15 +1337,23 @@ The math is now sourced; these determine acceptance and are not derivable from c
 - [x] **Length / degree bias in candidates.** Corrected (2.7); results in
       `Downstream/length_adjusted/`. Remaining: Fig 5 of `publication_figures.qmd`
       still plots raw ranks and should switch to the adjusted ones.
-- [ ] **Trapezoidal AUPRC values.** `auprc_trapz` (2.6, S8) was added after the
-      2026-10-16 runs, so no values exist yet. Rerun, or recompute from saved
-      per-gene scores and HGDC's `split_set`, before the baseline table is built.
+- [x] **Trapezoidal AUPRC values.** Recomputed from saved scores by
+      `run_comparison.py` for Table 2. The ablation CSVs carry `AUPRC_trapz = 0`
+      (stale cluster code); Table S1 uses average precision only.
+- [ ] **Code line anchors.** Checked and updated 2026-11-23: per-fold scaler
+      (2.2), NDCG gain (2.6), curvature filtering (S4.4). The others (train_model.py
+      400, 809–1090, 911–925, 1231, 1258–1272, 1392) were not rechecked.
 - [ ] **Biological validation of novel predictions.** Material exists in
       [Downstream/](Downstream/). Needs literature support for top-ranked unlabelled
       genes. This is the section that gets the paper accepted here.
-- [ ] **Ablation.** Curvature features on/off; attention mode (S4.1); elimination
-      strategy (S3.2); $\lambda$ sensitivity. Add Ollivier vs augmented Forman vs
-      Balanced Forman [10] as an ablation now that S1.2 distinguishes them.
+- [ ] **Ablation.** Done: curvature features on/off, attention mode (S4.1),
+      contrastive loss on/off (RESULTS.md Table S1), elimination strategy (S3.2;
+      RESULTS.md §3.3); protocol in 2.8. Remaining (deferred to Limitations for the
+      preprint): $\lambda$ sensitivity; Ollivier vs augmented Forman vs Balanced
+      Forman [10].
+- [ ] **Hyperparameter search fold count (2.8).** `run_hyperparam_search.sh` now
+      passes `--n_folds 3`, but an earlier note says the replication run's search used
+      fold 1 only. Confirm which before stating it.
 - [ ] **Availability.** Repository, trained models, ranked gene list as supplementary
       table.
 - [ ] **Runtime** (S7.4 TODO).

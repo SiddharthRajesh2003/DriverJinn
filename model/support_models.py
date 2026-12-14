@@ -489,71 +489,87 @@ class EMA:
     Maintains a shadow copy of model parameters that's updated with exponential decay.
     This smooths out training dynamics and often improves generalization.
     """
-    def __init__(self, model: nn.Module, decay = 0.999, device: torch.device = None):
+    def __init__(self, model: nn.Module, decay = 0.99, device: torch.device = None):
         self.model = model      # Reference to the live model whose parameters will be tracked
-        self.decay = decay      # EMA smoothing factor; 0.999 means shadow moves very slowly towards current weights
+        self.decay = decay      # Maximum EMA smoothing factor; the effective decay ramps up to it (see _current_decay)
+        self.num_updates = 0    # Number of update() calls so far; drives the warm-up
         self.device = device if device is not None else torch.device('cpu')     # Store shadow params on CPU by default to save GPU memory
-        
+
         # Create shadow parameters (stored on CPU to save GPU memory)
-        self.shadow_params = {}         # Dict mapping parameter name -> shadow tensor
-        self.register_params(model)     # Populate shadow_params with initial copies of all trainable parameters
-        
+        self.shadow_params = {}         # Dict mapping parameter/buffer name -> shadow tensor
+        self.register_params(model)     # Populate shadow_params with initial copies of all trainable parameters and buffers
+
+    def _tracked(self, model: nn.Module):
+        """Trainable parameters plus buffers (BatchNorm running stats), so EMA weights are evaluated with matching statistics."""
+        yield from ((n, p) for n, p in model.named_parameters() if p.requires_grad)
+        yield from model.named_buffers()
+
     def register_params(
         self,
         model: nn.Module
     ):
-        """Store initial model paramters"""
-        for name, param in model.named_parameters():
-            if param.requires_grad:                                             # Skip frozen parameters; only track trainable ones
-                self.shadow_params[name] = param.data.clone().to(self.device)   # Store a CPU copy of the initial parameter values
-    
+        """Store initial model parameters and buffers"""
+        for name, t in self._tracked(model):
+            self.shadow_params[name] = t.data.clone().to(self.device)          # Store a CPU copy of the initial values
+
+    def _current_decay(self):
+        # Warm-up: (1+n)/(10+n) is small early, so the shadow follows the live weights instead of staying near the
+        # random init. Without it, one update per epoch at decay 0.999 left ~63% init weights at the reported checkpoints.
+        return min(self.decay, (1 + self.num_updates) / (10 + self.num_updates))
+
     def update(
         self,
         model: nn.Module
     ):
-        """Update shadow parameters with exponential moving average"""
+        """Update shadow parameters and buffers with exponential moving average"""
+        d = self._current_decay()
+        self.num_updates += 1
         with torch.no_grad():                                                   # Shadow updates are not part of the computational graph; no gradients needed
-            for name, param in model.named_parameters():
-                if param.requires_grad and name in self.shadow_params:
-                    # EMA update: shadow = decay * shadow + (1-decay) * current
-                    self.shadow_params[name].mul_(self.decay).add_(             # in-place: shadow *= decay, then shadow += (1-decay) * current
-                        param.data.to(self.device), alpha = 1.0 - self.decay    # Move current param to shadow device before blending
-                    )
-    
+            for name, t in self._tracked(model):
+                if name not in self.shadow_params:
+                    continue
+                current = t.data.to(self.device)
+                if current.is_floating_point():
+                    self.shadow_params[name].mul_(d).add_(current, alpha=1.0 - d)   # shadow = d * shadow + (1-d) * current
+                else:
+                    self.shadow_params[name].copy_(current)                     # Integer buffers (num_batches_tracked): copy
+
     def apply_shadow(
         self,
         model: nn.Module
     ):
-        """Replace model parameters with EMA shadow parameters (for evaluation)"""
-        
-        self.backup_params = {}                                     # Temporary store for live weights so they can be restored after evaluation
-        for name, params in model.named_parameters():
-            if params.requires_grad and name in self.shadow_params:
-                self.backup_params[name] = params.data.clone()              # Save a copy of the current live weights
-                params.data.copy_(self.shadow_params[name].to(params.device))   # Overwrite live weights with the smoothed shadow weights for evaluation
-                
-    
+        """Replace model parameters and buffers with EMA shadow values (for evaluation)"""
+
+        self.backup_params = {}                                     # Temporary store for live values so they can be restored after evaluation
+        for name, t in self._tracked(model):
+            if name in self.shadow_params:                          # Checkpoints from before buffer tracking have parameters only
+                self.backup_params[name] = t.data.clone()                   # Save a copy of the current live values
+                t.data.copy_(self.shadow_params[name].to(t.device))         # Overwrite with the smoothed shadow values for evaluation
+
+
     def restore(
         self,
         model: nn.Module
     ):
-        """Restore original model parameters (after evaluation)"""
-        for name, param in model.named_parameters():
+        """Restore original model parameters and buffers (after evaluation)"""
+        for name, t in self._tracked(model):
             if name in self.backup_params:
-                param.data.copy_(self.backup_params[name])      # Write the backed-up live weights back into the model
-        
+                t.data.copy_(self.backup_params[name])          # Write the backed-up live values back into the model
+
         self.backup_params = {}                                 # Clear the backup to free memory now that restoration is complete
-    
+
     def state_dict(self):
         """Get EMA state for checkpointing"""
         return {
             'decay': self.decay,                                # Save the smoothing factor so it can be restored exactly
-            'shadow_params': self.shadow_params                 # Save all shadow parameter tensors for checkpointing
+            'num_updates': self.num_updates,                    # Warm-up position
+            'shadow_params': self.shadow_params                 # Save all shadow tensors for checkpointing
         }
-    
+
     def load_state_dict(
         self, state_dict
     ):
         """Load EMA state from checkpoint"""
         self.decay = state_dict['decay']                        # Restore the smoothing factor from the checkpoint
-        self.shadow_params = state_dict['shadow_params']        # Restore all shadow parameter tensors
+        self.num_updates = state_dict.get('num_updates', 0)     # Absent in pre-2026-12-09 checkpoints
+        self.shadow_params = state_dict['shadow_params']        # Restore all shadow tensors

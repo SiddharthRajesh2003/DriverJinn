@@ -46,6 +46,8 @@ from graph_builder.curvature_integration import CurvatureFeatureIntegrator
 from graph_builder.schur_complement import SchurComplementAugmentation
 from utils.logging_manager import get_logger
 
+logger = get_logger(__name__)                                                   # Module-level so the class also logs when imported, not only under __main__
+
 import pickle
 import torch
 import pandas as pd
@@ -970,16 +972,14 @@ class CurvaturePipeline:
                 ollivier_curv = torch.zeros(num_edges)
                 ollivier_dict = edge_curv_calculator.edge_curvature.get('OllivierRicci', {})
                 for i, (u, v) in enumerate(edge_list):
-                    curv = ollivier_dict.get((u, v), ollivier_dict.get((v, u), 0.0))
-                    ollivier_curv[i] = curv
+                    ollivier_curv[i] = ollivier_dict[(u, v)] if (u, v) in ollivier_dict else ollivier_dict[(v, u)]   # KeyError, not a silent 0, if missing
                 curvature_dict['ollivier_curvature'] = ollivier_curv
             
             if method in ['forman', 'both']:
                 forman_curv = torch.zeros(num_edges)
                 forman_dict = edge_curv_calculator.edge_curvature.get('FormanRicci', {})
                 for i, (u, v) in enumerate(edge_list):
-                    curv = forman_dict.get((u, v), forman_dict.get((v, u), 0.0))
-                    forman_curv[i] = curv
+                    forman_curv[i] = forman_dict[(u, v)] if (u, v) in forman_dict else forman_dict[(v, u)]
                 curvature_dict['forman_curvature'] = forman_curv
             
             logger.info(f"Calculated {method} curvature for {num_edges} edges in augmented graph")
@@ -988,9 +988,7 @@ class CurvaturePipeline:
             
         except Exception as e:
             logger.error(f"Error calculating augmented curvature: {e}")
-            import traceback
-            logger.error(traceback.format_exc())
-            return None
+            raise                                                               # Fail the build rather than save a view without curvature
     
     def extract_weights_from_curvature(self, curvature_type: str = 'ollivier'):
         """
@@ -1158,7 +1156,13 @@ class CurvaturePipeline:
         
             # Add curvature data if computed
             if curvature_dict is not None:
-                view_dict.update(curvature_dict)
+                # Curvature is one value per undirected edge in aug_graph.edges() order; to_pytorch_geometric
+                # emits each of those edges as an adjacent [u,v],[v,u] pair, so repeat each value twice to
+                # align with edge_index. (Training used to re-sort edges here, misaligning curvature; fixed 2026-12-09.)
+                for key, curv in curvature_dict.items():
+                    if curv.shape[0] * 2 != edge_index.shape[1]:
+                        raise ValueError(f"View {view_idx+1}: {curv.shape[0]} {key} values for {edge_index.shape[1]} directed edges")
+                    view_dict[key] = curv.repeat_interleave(2)
             
             # Propagate regular train/val/test splits if available
             if propagate_splits and has_regular_split:
@@ -1598,7 +1602,8 @@ class CurvaturePipeline:
                 self.initialize_schur_augmentation(
                     elimination_ratio=elimination_ratio,
                     elimination_strategy=elimination_strategy,
-                    neighbor_sort_method='weight'
+                    neighbor_sort_method='weight',
+                    random_seed=random_seed
                 )
                 
                 # Create contrastive dataset

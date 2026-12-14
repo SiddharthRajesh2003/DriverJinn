@@ -53,7 +53,8 @@ class CurvatureAwareGNN(nn.Module):
         dropout: float = 0.2,
         min_edge_ratio: float = 0.15,
         negative_slope: float = 0.2,
-        aggregation: str = 'add'
+        aggregation: str = 'add',
+        pathway_norms: bool = False
     ):
         super().__init__()
         self.num_layers = num_layers
@@ -114,15 +115,16 @@ class CurvatureAwareGNN(nn.Module):
                 self.conv_layers[pathway_key] = layers
                 logger.debug(f"  Created pathway: {pathway_key} with {num_layers} layers")
         
-        # Batch normalization layers (shared across pathways within each layer)
+        # Batch normalization. Shared norms (pre-2026-12-09 checkpoints) mix the running stats of all 6 pathways,
+        # whose activations differ in scale (two-hop adds a residual), so eval-mode normalization fit no pathway:
+        # per-pathway batch stats raised test AUPRC 0.804 -> 0.824 on PathNet priority r0.2. New training uses per-pathway norms.
         # All layers output layer_out_channels (hidden_channels * heads if concat=True)
-        self.batch_norms = nn.ModuleList([
-            nn.BatchNorm1d(layer_out_channels) for _ in range(num_layers)
-        ])
-        
-        # Optional: Pathway-specific batch norms for better separation
-        self.use_pathway_norms = False  # Set to True to enable
-        if self.use_pathway_norms:
+        self.use_pathway_norms = pathway_norms
+        if not self.use_pathway_norms:
+            self.batch_norms = nn.ModuleList([
+                nn.BatchNorm1d(layer_out_channels) for _ in range(num_layers)
+            ])
+        else:
             self.pathway_batch_norms = nn.ModuleDict({
                 pathway_key: nn.ModuleList([
                     nn.BatchNorm1d(layer_out_channels) for _ in range(num_layers)
@@ -288,7 +290,8 @@ class CurvatureAwareGNN(nn.Module):
         
         # Shared parameters
         shared_params = sum(p.numel() for p in self.input_proj.parameters())    # Count elements in the shared input projection
-        shared_params += sum(p.numel() for p in self.batch_norms.parameters())  # Add shared BatchNorm parameters across all layers
+        if not self.use_pathway_norms:
+            shared_params += sum(p.numel() for p in self.batch_norms.parameters())  # Add shared BatchNorm parameters across all layers
         counts['shared'] = shared_params    # Store shared count separately for visibility
         total += shared_params
         
