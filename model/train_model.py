@@ -1439,6 +1439,9 @@ def main():
                         help='Which of the 10 HGDC 5-fold repeats to use (default: 0)')
     parser.add_argument('--drop_curvature_features', action='store_true', default=False,
                         help='Ablation: remove the 15 node-level curvature feature columns from x')
+    parser.add_argument('--zero_edge_curvature', action='store_true', default=False,
+                        help='Control: set every edge curvature to 0 (original graph and augmented views). '
+                             'In hybrid mode both curvature terms then contribute nothing; architecture unchanged')
     parser.add_argument('--shared_batch_norm', action='store_true', default=False,
                         help='Share BatchNorm across pathways (pre-2026-12-09 behaviour); default is one BatchNorm per pathway')
     parser.add_argument('--no_augmentation', action='store_true', default=False,
@@ -1550,6 +1553,13 @@ def main():
     
     for i, view in enumerate(augmented_views):
         augmented_views[i] = preprocess_curvature_data(view, curvature_type='ollivier')     # Same alignment for each augmented view
+
+    if args.zero_edge_curvature:                                                            # Control: re-creates the pre-12-09 all-zero edge curvature
+        for d in [original, *augmented_views]:
+            for k in ('ollivier_curvature', 'forman_curvature'):
+                if k in d:
+                    d[k] = torch.zeros_like(d[k])
+        logger.info("Edge curvature set to 0 in the original graph and all augmented views")
 
     print("✓ Data validation and preprocessing complete")
     print("="*80 + "\n")

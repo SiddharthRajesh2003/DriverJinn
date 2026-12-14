@@ -55,12 +55,12 @@ from statsmodels.stats.multitest import multipletests
 # ── Paths ──────────────────────────────────────────────────────────────────────
 ROOT       = Path("..")
 PREFIX     = "GGNet_random_r0.2"
-RUN_DIR    = ROOT / "model_results_2026-10-16"   # HGDC-protocol rerun: all 18 configs
+RUN_DIR    = ROOT / "model_results_2026-12-11"   # main run: post-fix retrain, all 18 configs (was 10-16)
 SPLITS_PKL = ROOT / "baseline_comparison/HGDC/data/GGNet/dataset_GGNet_ten_5CV.pkl"
 SPLIT_REPEAT = 0
 GRAPH_PKL  = ROOT / "curvature_output/GGNet_graph_with_curvatures.pkl"
 NUM_FOLDS  = 5
-ADJ_DIR    = Path("length_adjusted")                # written by length_adjusted_candidates.py
+ADJ_DIR    = Path("length_adjusted_1211")           # length_adjusted_candidates.py model_results_2026-12-11 Downstream/length_adjusted_1211
 OUT        = Path("plots/publication")
 (OUT / "tables").mkdir(parents=True, exist_ok=True)
 
@@ -584,18 +584,18 @@ print(f"CGC-enriched (P < 0.05): raw {(S['raw_cgc_P'] < 0.05).sum()}/18, adjuste
 
 ```{python}
 #| label: fig5-candidates
-#| fig-cap: "**Figure 5. Robust candidates fall into a small number of cancer-relevant pathways.** (a) The 24 unlabelled genes that are length/degree-adjusted consensus candidates in ≥ 8 of 18 network × augmentation configurations, grouped by function (left strip; manual grouping from UniProt function). Heatmap: configurations (of 6 per network) in which the gene is a consensus candidate. Bars: total of 18; open diamonds: the same count for the unadjusted ranking. * COSMIC CGC gene not labelled by HGDC. (b) GGNet interactions among the robust candidates (dark edges) and to the CGC Tier 1 genes that neighbour ≥ 3 of them (orange squares, light edges); node size scales with the number of configurations. (c) KEGG pathway enrichment of non-CGC genes that are adjusted consensus candidates in ≥ 3 configurations, against all unlabelled genes (one-sided Fisher's exact test, Benjamini–Hochberg FDR); dot size = overlapping genes, colour = −log10 FDR; open circles have FDR ≥ 0.05."
+#| fig-cap: "**Figure 5. Robust candidates fall into a small number of cancer-relevant pathways.** (a) The 25 unlabelled genes that are length/degree-adjusted consensus candidates in ≥ 8 of 18 network × augmentation configurations, grouped by function (left strip; manual grouping from UniProt function). Heatmap: configurations (of 6 per network) in which the gene is a consensus candidate. Bars: total of 18; open diamonds: the same count for the unadjusted ranking. * COSMIC CGC gene not labelled by HGDC. (b) GGNet interactions among the robust candidates (dark edges) and to the CGC Tier 1 genes that neighbour ≥ 3 of them (orange squares, light edges); node size scales with the number of configurations. (c) KEGG pathway enrichment of non-CGC genes that are adjusted consensus candidates in ≥ 3 configurations, against all unlabelled genes (one-sided Fisher's exact test, Benjamini–Hochberg FDR); dot size = overlapping genes, colour = −log10 FDR; open circles have FDR ≥ 0.05."
 
 # Hallmark panel omitted: hallmarks annotate only CGC genes and HGDC labels ~94% of them, so a hallmark test on
 # unlabelled candidates has no power.
 
 # Functional groups (manual, from UniProt function) of every gene that is a consensus candidate in >= 8 configs
 MODULES = {
-    "Integrin adhesion":   ["ITGB1", "ITGB3", "ITGA2B", "FLRT2"],
-    "RTK signalling":      ["EPHA2", "SHC1", "CRKL", "FYN", "BTC", "SH3GL2"],
-    "Chromatin & TFs":     ["HDAC1", "HDAC2", "BRD2", "PRMT6", "MEIS1", "CBFB"],
-    "RNA Pol II":          ["POLR2K", "POLR2C", "POLR2G", "MNAT1"],
-    "Cell cycle/survival": ["CDKN2B", "PPP1R13L", "RFC2", "BNIP3L"],
+    "FGF signalling":           ["FGF1", "FGF23", "KLB", "SPRY1"],
+    "Homeobox/TALE TFs":        ["EYA2", "HOXB3", "PKNOX1", "MEIS1", "DLX5", "HOXA1", "TLE4"],
+    "Chromatin & TFs":          ["CBFB", "EGR2", "KMT2B", "HDAC1"],
+    "Pol II & replication":     ["RFC2", "RFC4", "POLR2C", "MNAT1", "POLR2K"],
+    "Signalling & survival":    ["ITGB1", "CDC37", "ARRB2", "RUSC1", "PPP1R13L"],
 }
 MOD_COLORS = dict(zip(MODULES, ["#56B4E9", "#0072B2", "#CC79A7", "#009E73", "#E69F00"]))
 mod_of = {g: m for m, gs_ in MODULES.items() for g in gs_}
@@ -662,7 +662,8 @@ shown = [g for g in cand if g in H]
 nx.draw_networkx_nodes(H, pos, ax=ax, nodelist=shown, node_size=[20 + 5 * robust.at[g, "Total"] for g in shown],
                        node_color=[MOD_COLORS[mod_of[g]] for g in shown], edgecolors="white", linewidths=0.6)
 center = np.mean([pos[g] for g in H], axis=0)
-NUDGE = {"RPL5": np.array([1.0, -1.0]), "HDAC2": np.array([-1.0, -1.0])}   # manual fixes for label collisions
+NUDGE = {"HSP90AB1": np.array([0.1, -1.0]), "HOXB3": np.array([-1.0, -0.6]),   # manual fixes for label collisions
+         "LRP1B": np.array([-1.0, 0.6]), "MEIS1": np.array([1.0, 0.3])}
 for g in H:                                         # labels pushed radially outward to limit overlap
     u = NUDGE.get(g, pos[g] - center)
     u = u / (np.linalg.norm(u) + 1e-9)
@@ -741,7 +742,7 @@ cancers distinguish each candidate.
 
 ```{python}
 #| label: fig6-omics
-#| fig-cap: "**Figure 6. Robust candidates resemble drivers in mutation frequency, but not in methylation or expression.** (a) Percentile among all 11,183 GGNet genes of each input feature (mutation frequency, differential methylation and differential expression in 16 TCGA cancer types) for the 24 robust candidates of Fig 5a, grouped by module, below the medians of labelled drivers and non-drivers. (b) Per-gene mean percentile over the 16 cancer types for each omic type; dots, robust candidates; P values, robust candidates vs other unlabelled genes (two-sided Mann–Whitney U test)."
+#| fig-cap: "**Figure 6. Robust candidates do not differ clearly from other unlabelled genes in any input omic type.** (a) Percentile among all 11,183 GGNet genes of each input feature (mutation frequency, differential methylation and differential expression in 16 TCGA cancer types) for the 24 robust candidates of Fig 5a that are present in GGNet (FGF23 is not), grouped by module, below the medians of labelled drivers and non-drivers. (b) Per-gene mean percentile over the 16 cancer types for each omic type; dots, robust candidates; P values, robust candidates vs other unlabelled genes (two-sided Mann–Whitney U test)."
 
 with open(SPLITS_PKL, "rb") as f:
     _d = pickle.load(f)
@@ -765,12 +766,15 @@ gs = fig.add_gridspec(1, 2, width_ratios=[2.4, 1])
 
 # (a) heatmap: group medians on top, then the robust candidates grouped by module (Fig 5a)
 REF = ["Drivers (median)", "Non-drivers (median)"]
-M = np.vstack([P[grp == "Driver"].median(), P[grp == "Non-driver"].median(), P.reindex(rows).values])
+rows6 = [g for g in rows if g in P.index]            # robust candidates absent from GGNet have no features
+missing6 = [g for g in rows if g not in P.index]
+breaks6 = np.cumsum([sum(g in P.index for g in gs_) for gs_ in MODULES.values()])[:-1] - 0.5
+M = np.vstack([P[grp == "Driver"].median(), P[grp == "Non-driver"].median(), P.reindex(rows6).values])
 gsa = gs[0].subgridspec(1, 2, width_ratios=[0.025, 1], wspace=0.01)
 ax_s, ax_h = fig.add_subplot(gsa[0]), fig.add_subplot(gsa[1])
-ax_s.imshow([[0]] * len(REF) + [[list(MODULES).index(mod_of[g]) + 1] for g in rows], aspect="auto",
+ax_s.imshow([[0]] * len(REF) + [[list(MODULES).index(mod_of[g]) + 1] for g in rows6], aspect="auto",
             vmin=0, vmax=len(MODULES), cmap=ListedColormap(["white"] + list(MOD_COLORS.values())))
-ax_s.set_yticks(range(len(M)), REF + rows)
+ax_s.set_yticks(range(len(M)), REF + rows6)
 italic(ax_s.get_yticklabels()[len(REF):])
 ax_s.set_xticks([])
 ax_s.tick_params(axis="y", length=0, labelsize=5)
@@ -783,7 +787,7 @@ for a in (ax_s, ax_h):
     for s in a.spines.values():
         s.set_visible(False)
     a.tick_params(axis="x", length=0)
-    for b in [len(REF) - 0.5, *(breaks + len(REF))]:
+    for b in [len(REF) - 0.5, *(breaks6 + len(REF))]:
         a.axhline(b, color="white", lw=2 if b == len(REF) - 0.5 else 1.2)
 for j in range(1, len(OMICS)):
     ax_h.axvline(j * len(CANCERS) - 0.5, color="white", lw=2)
@@ -812,8 +816,132 @@ label_panels(fig, [ax_s, ax_b])
 save_fig(fig, "Fig6_omic_profile")
 
 print("Median of per-gene mean percentile:\n", S.groupby(grp).median().round(1).loc[order].to_string())
-top = P.reindex(rows).T.groupby(lambda c: c.split(": ")[0]).mean().T.round(0)
+print("Robust candidates not in GGNet (omitted from Fig 6):", missing6)
+top = P.reindex(rows6).T.groupby(lambda c: c.split(": ")[0]).mean().T.round(0)
 print("\nPer-candidate mean percentile by omic type:\n", top.assign(module=[mod_of[g] for g in top.index]).to_string())
+```
+
+------------------------------------------------------------------------
+
+## Figure 7 — Neighbour explanations
+
+Each robust candidate is re-scored by the trained model after its edges to labelled drivers are removed
+(`neighbour_ablation.py`), against 5 controls that remove the same number of edges to random non-driver neighbours.
+Leave-one-out removes one driver edge at a time (random elimination, r = 0.2). Summaries come from
+`neighbour_ablation_summary.py`; only networks on which a gene is a robust candidate are shown.
+
+```{python}
+#| label: fig7-neighbours
+#| eval: false
+#| fig-cap: "**Figure 7. Each robust candidate's score rests on its known-driver neighbours.** (a) Rank change of each robust candidate when all its edges to labelled drivers are removed (filled, coloured by network) or the same number of edges to random non-driver neighbours (open; median of 5 controls); positive values move the candidate down. Medians over 6 configurations × 5 folds; symmetric-log axis; rows grouped by module as in Fig 6b. (b) Share of the candidate's total score drop, under leave-one-out removal of single driver edges, attributable to each driver (mean over 5 folds; the largest value over networks on which the gene is a candidate). Columns are the drivers that are the top supporter of at least one candidate on some network. (c) Case studies on PPNet: rank change after removing each of the top 5 supporting driver edges (mean ± SD over 5 folds). (d) Replication: per-candidate effect (driver cut minus control median) in the main run against an independently trained replication run."
+
+# ponytail: eval off until neighbour_ablation is rerun on the 12-11 checkpoints (cluster) + seed-7 replication;
+# CASES and the "10-16"/"11-13" run labels below still refer to the old runs.
+NBR = Path("neighbour_ablation_summary")
+assert (NBR / "summary.csv").exists(), "run `python Downstream/neighbour_ablation_summary.py` from the repo root"
+pc = pd.read_csv(NBR / "per_candidate.csv")
+loo_s = pd.read_csv(NBR / "loo_support.csv")
+main_pc = pc[pc["run"] == "10-16"].set_index(["net", "gene"])
+main_loo = loo_s[loo_s["run"] == "10-16"]
+CASES = ["EPHA2", "HDAC1", "PPP1R13L", "CDKN2B"]          # all on PPNet
+SYMLOG = dict(value="symlog", linthresh=10)
+
+fig = plt.figure(figsize=(DOUBLE, 6.6))
+gs = fig.add_gridspec(2, 2, width_ratios=[1, 1.2], height_ratios=[1.7, 1])
+
+# (a) driver cut vs matched controls, per candidate and network
+gsa = gs[0, 0].subgridspec(1, 3, wspace=0.08)
+axa = [fig.add_subplot(gsa[0])]
+axa += [fig.add_subplot(gsa[i], sharex=axa[0], sharey=axa[0]) for i in (1, 2)]
+for ax, net in zip(axa, NETS):
+    for i, g in enumerate(rows):
+        if (net, g) not in main_pc.index:              # not a candidate on this network, or no matched control
+            continue
+        d, c = main_pc.loc[(net, g), ["median_drank_driver", "median_drank_control"]]
+        ax.plot([c, d], [i, i], color=LIGHT, lw=0.8, zorder=1)
+        ax.scatter(c, i, s=9, facecolor="white", ec=GREY, lw=0.6, zorder=2)
+        ax.scatter(d, i, s=10, color=NET_STYLE[net][0], lw=0, zorder=3)
+    ax.axvline(0, color=GREY, lw=0.5, ls=(0, (2, 2)))
+    for b in breaks:
+        ax.axhline(b, color="#DDDDDD", lw=0.5)
+    ax.set_xscale(**SYMLOG)
+    ax.set_title(net, color=NET_STYLE[net][0])
+    ax.tick_params(axis="y", length=0)
+axa[0].set(ylim=(len(rows) - 0.5, -0.5))
+axa[0].set_xticks([-100, 0, 1000], ["−10²", "0", "10³"])
+axa[0].set_yticks(range(len(rows)), rows)
+italic(axa[0].get_yticklabels())
+axa[0].tick_params(axis="y", labelsize=5.5)
+for ax in axa[1:]:
+    ax.tick_params(axis="y", labelleft=False)
+axa[1].set_xlabel("Rank change (+ = moved down)")
+fig.legend(handles=[Line2D([], [], marker="o", ls="", ms=3.5, mfc=INK, mec=INK, label="Driver edges removed"),
+                    Line2D([], [], marker="o", ls="", ms=3.5, mfc="white", mec=GREY, label="Matched controls")],
+           loc="lower center", bbox_to_anchor=(0.5, 1.045), bbox_transform=axa[1].transAxes, ncol=2,
+           handletextpad=0.2, columnspacing=0.8)
+
+# (b) leave-one-out: share of each candidate's score drop per driver
+ax_b = fig.add_subplot(gs[0, 1])
+top_d = main_loo.loc[main_loo.groupby(["net", "gene"])["mean_share"].idxmax()].set_index(["gene", "net"])["driver"]
+drivers = list(dict.fromkeys(top_d[(g, n)] for g in rows for n in NETS if (g, n) in top_d.index))
+Ms = main_loo.groupby(["gene", "driver"])["mean_share"].max().unstack().reindex(index=rows, columns=drivers)
+cmap_b = plt.get_cmap("Blues").copy()
+cmap_b.set_bad("white")
+im = ax_b.imshow(Ms.values, aspect="auto", cmap=cmap_b, vmin=0, vmax=0.8)
+ax_b.set_xticks(range(len(drivers)), drivers, rotation=90)
+italic(ax_b.get_xticklabels())
+ax_b.set_yticks(range(len(rows)), rows)
+italic(ax_b.get_yticklabels())
+ax_b.tick_params(length=0, labelsize=5)
+ax_b.xaxis.tick_top()
+for b in breaks:
+    ax_b.axhline(b, color=INK, lw=0.5)
+for s in ax_b.spines.values():
+    s.set_visible(False)
+fig.colorbar(im, ax=ax_b, shrink=0.45, aspect=14, pad=0.01, extend="max",
+             label="Share of score drop").outline.set_linewidth(0.4)
+
+# (c) case studies on PPNet: top 5 supporting drivers
+gsc = gs[1, 0].subgridspec(1, len(CASES), wspace=1.3)
+axc = []
+for j, g in enumerate(CASES):
+    ax = fig.add_subplot(gsc[j])
+    t = main_loo[(main_loo["net"] == "PPNet") & (main_loo["gene"] == g)].nlargest(5, "mean_drank")[::-1]
+    yc = np.arange(len(t)) + 5 - len(t)               # top-aligned, same bar height when fewer than 5 drivers
+    ax.barh(yc, t["mean_drank"], xerr=t["sd_drank"], height=0.65, color=MOD_COLORS[mod_of[g]],
+            error_kw={"lw": 0.5, "capsize": 0})
+    ax.set_ylim(-0.5, 4.5)
+    ax.set_yticks(yc, t["driver"])
+    italic(ax.get_yticklabels())
+    ax.tick_params(axis="y", length=0, labelsize=5.5)
+    ax.set_title(g, fontstyle="italic")
+    ax.set_xlim(left=0)
+    axc.append(ax)
+axc[1].set_xlabel("Rank change after removing one driver edge (PPNet)", loc="left")
+
+# (d) replication: per-candidate effect, main vs replication run
+ax_d = fig.add_subplot(gs[1, 1])
+eff = (pc.assign(effect=pc["median_drank_driver"] - pc["median_drank_control"])
+       .pivot_table(index=["net", "gene"], columns="run", values="effect").dropna())
+for net in NETS:
+    e = eff.loc[net]
+    ax_d.scatter(e["10-16"], e["11-13"], s=12, color=NET_STYLE[net][0], marker=NET_STYLE[net][1], lw=0, alpha=0.85,
+                 label=net)
+lim = (min(eff.min().min(), -10) * 1.3, eff.max().max() * 1.3)
+ax_d.plot(lim, lim, color=GREY, lw=0.6, ls=(0, (3, 2)))
+ax_d.set(xlim=lim, ylim=lim, xlabel="Effect, main run (rank change)", ylabel="Effect, replication run")
+ax_d.set_xscale(**SYMLOG)
+ax_d.set_yscale(**SYMLOG)
+for a in (ax_d.xaxis, ax_d.yaxis):
+    a.set_ticks([-100, 0, 10, 100, 1000], ["−100", "0", "10", "100", "1000"])
+rho = spearmanr(eff["10-16"], eff["11-13"])[0]
+ax_d.text(0.04, 0.96, rf"$r_s$ = {rho:.2f}, n = {len(eff)}", transform=ax_d.transAxes, va="top")
+ax_d.legend(loc="lower right", handletextpad=0.2)
+
+label_panels(fig, [axa[0], ax_b, axc[0], ax_d])
+save_fig(fig, "Fig7_neighbours")
+print(pd.read_csv(NBR / "summary.csv").round(3).to_string(index=False))
+print("Columns in (b):", drivers)
 ```
 
 ------------------------------------------------------------------------
